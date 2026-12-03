@@ -1,4 +1,7 @@
+import { LoadingButton } from './LoadingButton';
+import { useAsyncAction } from '../hooks/useAsyncAction';
 import React, { useState, useMemo } from 'react';
+import { CalendarDays, Check, Moon } from 'lucide-react';
 import { CheckIn, JournalEntry, MainTab } from '../types';
 import {
   MoodFaceIcon,
@@ -8,13 +11,15 @@ import {
   MochiHappyCompanion,
   CornerLeaves,
 } from './MochiIllustrations';
+import './JournalDayCard.css';
 
 interface JournalScreenProps {
+  openingJournal?: boolean;
   entries: JournalEntry[];
   checkIns?: CheckIn[];
   onOpenNewJournal: () => void;
   onEditJournal: (entry: JournalEntry) => void;
-  onDeleteJournal?: (journalId: string) => void;
+  onDeleteJournal?: (journalId: string) => Promise<void> | void;
   onOpenGallery: () => void;
   onOpenSettings?: () => void;
   onNavigateTab?: (tab: MainTab) => void;
@@ -64,8 +69,9 @@ function parseEntryYMD(
 }
 
 function classifyJournalMood(entry: JournalEntry): { mood: MoodType; label: string } {
+  if (!entry.tag && !entry.aiEstimateScore && entry.moodScore == null) return { mood: 'neutral', label: 'Chưa ghi nhận cảm xúc' };
   const tagLower = (entry.tag || '').toLowerCase();
-  const score = entry.aiEstimateScore || entry.moodScore || 6;
+  const score = entry.moodScore ?? (entry.analysisStatus === 'completed' ? entry.aiEstimateScore : 6);
 
   if (
     tagLower.includes('buồn') ||
@@ -112,16 +118,15 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
   checkIns = [],
   onOpenNewJournal,
   onEditJournal,
+  openingJournal = false,
   onDeleteJournal,
   onOpenGallery,
-  onNavigateTab,
 }) => {
   const realToday = useMemo(() => new Date(), []);
   const [currentYear, setCurrentYear] = useState<number>(() => realToday.getFullYear());
   const [currentMonth, setCurrentMonth] = useState<number>(() => realToday.getMonth() + 1); // 1-12
   const [selectedDay, setSelectedDay] = useState<number>(() => realToday.getDate());
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
   const [showFullViewModal, setShowFullViewModal] = useState<boolean>(false);
   const [moodFilter, setMoodFilter] = useState<string>('all');
   const [pendingDeleteEntry, setPendingDeleteEntry] = useState<JournalEntry | null>(null);
@@ -277,6 +282,14 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
 
   const activeJournalEntry: JournalEntry | null = selectedDayData.entries[0] || null;
   const hasJournalForSelectedDay = Boolean(activeJournalEntry);
+  const selectedCheckIn = selectedDayData.checkIn;
+  const checkInHasMood = selectedCheckIn && !selectedCheckIn.missingFields?.includes('mood') && Number.isFinite(selectedCheckIn.mood);
+  const checkInHasSleep = selectedCheckIn && !selectedCheckIn.missingFields?.includes('sleepHours') && Number.isFinite(selectedCheckIn.sleepHours);
+  const selectedDate = new Date(currentYear, currentMonth - 1, selectedDay);
+  const selectedDateLabel = selectedDate.toLocaleDateString('vi-VN', {
+    weekday: 'long', day: 'numeric', month: 'numeric', year: 'numeric',
+  });
+  const selectedDateISO = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(selectedDay).padStart(2, '0')}`;
 
   const filteredTimelineEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -295,20 +308,24 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
       });
   }, [entries, searchQuery, moodFilter]);
 
+  const deleteAction = useAsyncAction();
   const confirmDeleteEntry = () => {
     if (!pendingDeleteEntry || !onDeleteJournal) return;
     const idToDelete = pendingDeleteEntry.id;
-    setPendingDeleteEntry(null);
-    if (activeJournalEntry?.id === idToDelete) {
-      setShowFullViewModal(false);
-    }
-    onDeleteJournal(idToDelete);
+    void deleteAction.run(idToDelete, async () => {
+      try {
+        await onDeleteJournal(idToDelete);
+        setPendingDeleteEntry(null);
+        if (activeJournalEntry?.id === idToDelete) setShowFullViewModal(false);
+      } catch { /* The API handler displays the error and keeps this confirmation available for retry. */ }
+    });
   };
 
   const renderAiSentimentBar = (entry: JournalEntry, compact = false) => {
+    if (entry.analysisStatus !== 'completed' && !entry.aiEstimateScore) return <p className="text-xs text-[var(--color-text-secondary)]">Chưa có phân tích cảm xúc AI.</p>;
     const label = entry.aiEstimateLabel || 'Đang cân bằng';
-    const width = Math.max(12, Math.min(100, entry.aiBarWidth || (entry.moodScore || 6) * 10));
-    const score = entry.aiEstimateScore || entry.moodScore || 6;
+    const width = Math.max(0, Math.min(100, entry.aiEstimateScore * 10));
+    const score = entry.aiEstimateScore;
     const isWarmLow = score <= 4;
 
     return (
@@ -350,7 +367,7 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
         </div>
 
         {/* 1. TOP HEADER */}
-        <header className="flex justify-between items-center w-full pt-1 pb-1 shrink-0 relative z-20">
+        <header className="flex flex-wrap justify-between items-center gap-3 w-full pt-1 pb-1 shrink-0 relative z-20">
           <div className="flex items-center gap-1.5">
             <h1 className="text-[28px] font-bold text-[var(--color-primary)] tracking-tight">
               Nhật ký
@@ -375,18 +392,20 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 md:gap-2.5">
-            <button
+            <LoadingButton loading={openingJournal}
               onClick={onOpenNewJournal}
               type="button"
-              className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-[var(--color-primary)] px-4 py-2 text-[13px] font-bold text-white shadow-xs transition hover:brightness-105 active:scale-95"
+              aria-label="Viết nhật ký"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--color-primary)] px-4 py-2 text-[13px] font-bold text-white shadow-xs transition hover:brightness-105 active:scale-95"
             >
               <span className="material-symbols-outlined text-[18px]">edit_note</span>
               <span>Viết nhật ký</span>
-            </button>
+            </LoadingButton>
 
             <button
               onClick={onOpenGallery}
               aria-label="Mở Thư viện ảnh"
+              title="Thư viện ảnh"
               className="relative flex h-11 w-11 items-center justify-center rounded-full border border-[var(--color-border)] bg-white shadow-[0_2px_8px_rgba(31,92,67,0.06)] transition hover:bg-[#FFF8EF] active:scale-95"
               type="button"
             >
@@ -396,46 +415,9 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
               </span>
             </button>
 
-            <button
-              onClick={() => setIsSearchOpen(!isSearchOpen)}
-              aria-label="Tìm kiếm nhật ký"
-              className={`w-11 h-11 rounded-full flex items-center justify-center transition-all shadow-[0_2px_8px_rgba(31,92,67,0.06)] border border-[var(--color-border)] cursor-pointer md:hidden ${
-                isSearchOpen
-                  ? 'bg-[var(--color-primary)] text-white'
-                  : 'bg-white text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)]'
-              }`}
-              type="button"
-            >
-              <span className="material-symbols-outlined text-[20px]">search</span>
-            </button>
           </div>
         </header>
 
-        {/* Search Input Dropdown */}
-        {isSearchOpen && (
-          <div className="animate-fade-in relative w-full z-30">
-            <span className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--color-text-secondary)] text-[18px]">
-              search
-            </span>
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm theo tiêu đề, cảm xúc, nội dung..."
-              className="w-full bg-white border border-[var(--color-border)] rounded-full pl-10 pr-9 py-2.5 text-[14px] text-[var(--color-text-primary)] placeholder:text-[#8E9D93] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/20 shadow-xs"
-              autoFocus
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
-                type="button"
-              >
-                <span className="material-symbols-outlined text-[16px]">close</span>
-              </button>
-            )}
-          </div>
-        )}
 
         {/* 2. MAIN TWO-COLUMN AREA ON DESKTOP: Left Calendar, Right Selected Date Entry */}
         <div className="space-y-4 lg:grid lg:grid-cols-12 lg:gap-7 lg:space-y-0 lg:items-start">
@@ -624,37 +606,25 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <span className="w-[1px] h-4 bg-[#C2D8BA]" />
-                  <button
-                    onClick={() => onNavigateTab?.('stats')}
-                    type="button"
-                    className="text-[12.5px] font-bold text-[var(--color-primary)] hover:underline flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <span>Thống kê</span>
-                    <span className="material-symbols-outlined text-[16px]">chevron_right</span>
-                  </button>
-                </div>
               </div>
             </section>
           </div>
 
           <div className="space-y-4 lg:col-span-6 lg:pt-[76px]">
             {/* 4. SELECTED DAY JOURNAL DETAIL CARD */}
-            <section>
-              <div className="bg-[var(--color-surface)] rounded-[24px] p-4.5 md:p-6 border border-[var(--color-border)] shadow-[0_2px_12px_rgba(31,92,67,0.04)] space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-8 h-8 rounded-lg bg-[var(--color-surface-mint)] flex items-center justify-center text-[var(--color-primary)] shrink-0">
-                      <span className="material-symbols-outlined text-[18px]">event_available</span>
+            <section aria-label="Nhật ký ngày được chọn">
+              <div className="journal-day-card">
+                <div className="journal-day-header">
+                  <div className="journal-day-date">
+                    <span className="journal-day-calendar" aria-hidden="true"><CalendarDays size={23} strokeWidth={1.8} /></span>
+                    <div className="journal-day-date-text">
+                      <p className="journal-day-eyebrow">Nhật ký trong ngày</p>
+                      <h2><time dateTime={selectedDateISO}>{selectedDateLabel}</time></h2>
                     </div>
-                    <h2 className="font-bold text-[15.5px] md:text-[16.5px] text-[var(--color-primary)] truncate">
-                      Nhật ký ngày {selectedDay}/{currentMonth}/{currentYear}
-                    </h2>
                   </div>
 
-                  {hasJournalForSelectedDay && activeJournalEntry ? (
-                    <div className="flex items-center gap-1.5 shrink-0">
+                  {hasJournalForSelectedDay && activeJournalEntry && (
+                    <div className="journal-day-actions flex items-center gap-1.5 shrink-0">
                       <button
                         onClick={() => onEditJournal(activeJournalEntry)}
                         type="button"
@@ -675,20 +645,11 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
                         </button>
                       )}
                     </div>
-                  ) : (
-                    <button
-                      onClick={onOpenNewJournal}
-                      type="button"
-                      className="flex items-center gap-1 px-3 py-1.5 bg-[var(--color-primary)] text-white rounded-full text-[12px] font-bold transition-all active:scale-95 cursor-pointer shadow-2xs shrink-0"
-                    >
-                      <span className="material-symbols-outlined text-[15px]">add</span>
-                      <span>Viết ngay</span>
-                    </button>
                   )}
                 </div>
 
                 {hasJournalForSelectedDay && activeJournalEntry ? (
-                  <div className="space-y-3">
+                  <div className="journal-day-written space-y-3">
                     <div
                       onClick={() => setShowFullViewModal(true)}
                       className="pt-1 flex items-start gap-3 cursor-pointer group"
@@ -763,73 +724,35 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
                     )}
                   </div>
                 ) : (
-                  <div className="py-4 text-center space-y-2.5">
-                    {selectedDayData.checkIn ? (
-                      <div className="mx-auto max-w-sm rounded-2xl border border-[var(--color-highlight)] bg-[var(--color-surface-mint)]/75 px-3.5 py-2.5 text-[12px] text-[var(--color-primary-text)]">
-                        Đã ghi nhận Check-in ngày này:{' '}
-                        <strong className="text-[var(--color-primary)]">
-                          {selectedDayData.checkIn.moodLabel} ({selectedDayData.checkIn.mood}/10)
-                        </strong>{' '}
-                        · Ngủ {selectedDayData.checkIn.sleepHours}h
+                  <div className="journal-day-empty">
+                    <div className="journal-day-story">
+                      <div className="journal-day-mochi" aria-hidden="true"><MochiFooterResting className="w-full h-auto" /></div>
+                      <div className="journal-day-story-text">
+                        <h3>{selectedDayData.status === 'future' ? 'Ngày này chưa tới' : 'Chưa có trang viết'}</h3>
+                        <p>{selectedDayData.status === 'future'
+                          ? 'Những câu chuyện sắp tới sẽ được lưu lại ở đây.'
+                          : 'Một vài dòng ngắn cũng đủ để giữ lại câu chuyện của bạn.'}</p>
                       </div>
-                    ) : null}
-                    <p className="text-[14px] font-semibold text-[var(--color-text-primary)]">
-                      Ngày này chưa có trang nhật ký 🌱
-                    </p>
-                    <p className="text-[12.5px] text-[var(--color-text-secondary)] max-w-[280px] mx-auto leading-relaxed">
-                      Mỗi ngày đều có một câu chuyện nhỏ đáng được lắng nghe và lưu giữ riêng cho bạn.
-                    </p>
-                    <div className="pt-1">
-                      <button
-                        onClick={onOpenNewJournal}
-                        type="button"
-                        className="px-5 py-2.5 bg-[var(--color-primary)] hover:brightness-105 text-white rounded-full font-bold text-[13px] transition-all shadow-xs inline-flex items-center gap-1.5"
-                      >
-                        <span className="material-symbols-outlined text-[16px]">edit_note</span>
-                        <span>Viết nhật ký hôm nay</span>
-                      </button>
                     </div>
+                    {selectedCheckIn && <div className="journal-day-checkin">
+                      <div className="journal-day-checkin-label"><Check size={13} strokeWidth={2.5} aria-hidden="true" /><span>Đã ghi nhận check-in</span></div>
+                      <dl className="journal-day-metrics">
+                        <div className="journal-day-metric">
+                          <span className="journal-day-metric-icon" aria-hidden="true"><MoodFaceIcon mood={checkInHasMood ? classifyCheckInMood(selectedCheckIn).mood : 'neutral'} size={19} /></span>
+                          <div><dt>Cảm xúc</dt><dd>{checkInHasMood ? selectedCheckIn.moodLabel || classifyCheckInMood(selectedCheckIn).label : 'Chưa ghi nhận'}{checkInHasMood && <span className="journal-day-score">{selectedCheckIn.mood}/10</span>}</dd></div>
+                        </div>
+                        <div className="journal-day-metric">
+                          <span className="journal-day-metric-icon journal-day-metric-moon" aria-hidden="true"><Moon size={18} strokeWidth={1.8} /></span>
+                          <div><dt>Giấc ngủ</dt><dd>{checkInHasSleep ? `${selectedCheckIn.sleepHours.toLocaleString('vi-VN', { maximumFractionDigits: 2 })} giờ` : 'Chưa ghi nhận'}</dd></div>
+                        </div>
+                      </dl>
+                    </div>}
                   </div>
                 )}
               </div>
             </section>
 
-            {/* 5. MOCHI FOOTER */}
-            <section className="pt-1 pb-2 flex items-center justify-center gap-3">
-              <MochiFooterResting className="w-28 h-16 shrink-0" />
-              <div className="flex-1 pr-1">
-                <p className="text-[13px] font-medium text-[var(--color-text-secondary)] leading-relaxed">
-                  <span className="text-[#F3B346] mr-1">✦</span>
-                  Tiếp tục ghi lại những suy nghĩ, cảm xúc và hành trình của riêng bạn nhé! 💚
-                  <span className="text-[#F3B346] ml-1">✦</span>
-                </p>
-              </div>
-            </section>
 
-            {/* Desktop Photo Gallery Quick Entry */}
-            <section className="hidden md:flex items-center justify-between gap-4 rounded-[22px] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-[0_2px_10px_rgba(31,92,67,0.03)]">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--color-surface-mint)] text-[var(--color-primary)]">
-                  <span className="material-symbols-outlined text-[22px]">photo_library</span>
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-[14px] font-bold text-[var(--color-primary)]">
-                    Thư viện ảnh kỷ niệm
-                  </h3>
-                  <p className="text-[12px] text-[var(--color-text-secondary)] truncate">
-                    Xem lại những bức ảnh đã lưu cùng từng trang nhật ký.
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={onOpenGallery}
-                type="button"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--color-surface-mint)] px-4 py-2 text-[12.5px] font-bold text-[var(--color-primary)] transition hover:bg-[var(--color-highlight)] whitespace-nowrap"
-              >
-                <span>Mở thư viện</span>
-                <span className="material-symbols-outlined text-[16px]">chevron_right</span>
-              </button>
-            </section>
           </div>
         </div>
 
@@ -845,17 +768,18 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
               </p>
             </div>
 
-            <div className="hidden md:flex flex-wrap items-center gap-2">
-              <div className="relative w-64">
+            <div className="flex w-full md:w-auto items-center gap-2">
+              <div className="relative w-full md:w-64">
                 <span className="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--color-text-secondary)] text-[18px]">
                   search
                 </span>
                 <input
                   type="text"
+                  aria-label="Tìm kiếm nhật ký"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Tìm tiêu đề, cảm xúc..."
-                  className="w-full bg-white border border-[var(--color-border)] rounded-full pl-10 pr-8 py-2 text-[13px] text-[var(--color-text-primary)] placeholder:text-[#8E9D93] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/20"
+                  className="min-h-11 w-full bg-white border border-[var(--color-border)] rounded-full pl-10 pr-8 py-2 text-[13px] text-[var(--color-text-primary)] placeholder:text-[#8E9D93] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/20"
                 />
                 {searchQuery && (
                   <button
@@ -943,8 +867,15 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
                         />
                       )}
                       <div className="min-w-0 flex-1">
-                        <h3 className="text-[14.5px] font-bold text-[var(--color-text-primary)] group-hover:text-[var(--color-primary)] truncate">
-                          {entry.title}
+                        <h3 className="text-[14.5px] font-bold text-[var(--color-text-primary)] group-hover:text-[var(--color-primary)]">
+                          <button
+                            type="button"
+                            aria-label={`Mở nhật ký ${entry.title}`}
+                            className="block w-full truncate rounded text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--color-primary)]"
+                            onClick={(event) => { event.stopPropagation(); onEditJournal(entry); }}
+                          >
+                            {entry.title}
+                          </button>
                         </h3>
                         <p className="mt-1 text-[12.5px] text-[var(--color-text-secondary)] line-clamp-2 leading-relaxed">
                           {entry.content}
@@ -960,9 +891,6 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
                       <MoodFaceIcon mood={classifyJournalMood(entry).mood} size={13} />
                       <span>{entry.tag || 'Nhẹ nhõm'}</span>
                     </span>
-                    <span className="text-[11.5px] font-semibold text-[var(--color-primary)] group-hover:underline">
-                      Mở bài viết →
-                    </span>
                   </div>
                 </article>
               ))}
@@ -973,7 +901,7 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
         {/* Full View Modal */}
         {showFullViewModal && activeJournalEntry && (
           <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
-            <div className="bg-[var(--color-surface)] rounded-[24px] p-5 md:p-6 w-full max-w-sm md:max-w-xl border border-[var(--color-border)] shadow-xl space-y-3.5 max-h-[85vh] overflow-y-auto">
+            <div className="ui-dialog bg-[var(--color-surface)] rounded-[24px] p-5 md:p-6 w-full max-w-sm md:max-w-xl border border-[var(--color-border)] shadow-xl space-y-3.5 max-h-[85vh] overflow-y-auto">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12px] font-bold text-[var(--color-primary)] bg-[var(--color-surface-mint)] px-3 py-1 rounded-full">
                   {activeJournalEntry.date} · {activeJournalEntry.time}
@@ -1049,7 +977,7 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
         {/* 2-Step Safe Delete Confirmation Dialog */}
         {pendingDeleteEntry && onDeleteJournal && (
           <div className="fixed inset-0 z-[70] bg-black/45 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
-            <div className="w-full max-w-[368px] rounded-[24px] border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-2xl space-y-3.5">
+            <div className="ui-dialog w-full max-w-[368px] rounded-[24px] border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-2xl space-y-3.5">
               <div className="flex items-center gap-2.5">
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FFF0E1] text-[#B44A3E]">
                   <span className="material-symbols-outlined text-[21px]">delete_forever</span>
@@ -1069,20 +997,20 @@ export const JournalScreen: React.FC<JournalScreenProps> = ({
               </p>
 
               <div className="flex items-center gap-2.5 pt-1">
-                <button
+                <button disabled={deleteAction.busy}
                   type="button"
                   onClick={() => setPendingDeleteEntry(null)}
                   className="flex-1 rounded-full border border-[var(--color-border)] bg-white py-2.5 text-[13px] font-bold text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)] transition"
                 >
                   Giữ lại
                 </button>
-                <button
+                <LoadingButton loading={deleteAction.busy}
                   type="button"
                   onClick={confirmDeleteEntry}
                   className="flex-1 rounded-full bg-[#B44A3E] py-2.5 text-[13px] font-bold text-white shadow-sm hover:brightness-105 active:scale-95 transition"
                 >
                   Xác nhận xóa
-                </button>
+                </LoadingButton>
               </div>
             </div>
           </div>

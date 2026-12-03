@@ -1,12 +1,16 @@
+import { LoadingButton } from './LoadingButton';
+import { useAsyncAction } from '../hooks/useAsyncAction';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useToast } from './ToastProvider';
+import { JournalPromptPopover } from './JournalPromptPopover';
 import { JournalEntry } from '../types';
-import { estimateVietnameseSentiment } from '../services/apiClient';
+import { errorMessage, getSession } from '../services/apiClient';
 
 interface JournalEditorProps {
   initialEntry?: JournalEntry | null;
   defaultAllowAiRef?: boolean;
   onSave: (entry: Partial<JournalEntry>) => Promise<void> | void;
-  onDelete?: (journalId: string) => void;
+  onDelete?: (journalId: string) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -15,19 +19,9 @@ type SaveState = 'saved' | 'saving' | 'error';
 interface JournalDraft {
   title: string;
   content: string;
-  selectedEmotions: string[];
   allowAiRef: boolean;
   imageUrl: string;
 }
-
-const EMOTIONS = [
-  { label: 'Nhẹ nhõm', score: 6, icon: 'air' },
-  { label: 'Hơi lo lắng', score: 4, icon: 'rainy' },
-  { label: 'Biết ơn', score: 8, icon: 'psychiatry' },
-  { label: 'Cần nghỉ ngơi', score: 3, icon: 'bedtime' },
-  { label: 'Tập trung', score: 7, icon: 'lightbulb' },
-  { label: 'Tự hào', score: 9, icon: 'stars' },
-];
 
 interface WritingPrompt {
   id: string;
@@ -104,13 +98,12 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
   onDelete,
   onClose,
 }) => {
-  const draftKey = `mindcare_journal_draft_${initialEntry?.id || 'new'}`;
+  const draftKey = `mindcare_main_draft_${getSession()?.user.id}_${initialEntry?.id || 'new'}`;
   const initialDraft = useMemo(() => {
     try {
-      return JSON.parse(localStorage.getItem(draftKey) || 'null') as {
+      return JSON.parse(sessionStorage.getItem(draftKey) || 'null') as {
         title?: string;
         content?: string;
-        selectedEmotions?: string[];
         allowAiRef?: boolean;
         imageUrl?: string;
       } | null;
@@ -125,41 +118,35 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
   const [content, setContent] = useState(
     initialDraft?.content ?? initialEntry?.content ?? ''
   );
-  const [selectedEmotions, setSelectedEmotions] = useState<string[]>(
-    initialDraft?.selectedEmotions ??
-      (initialEntry?.tag ? [initialEntry.tag] : ['Nhẹ nhõm', 'Hơi lo lắng'])
-  );
   const [allowAiRef, setAllowAiRef] = useState(
     initialDraft?.allowAiRef ?? initialEntry?.allowAiRef ?? defaultAllowAiRef
   );
-  const [isSubmittingSave, setIsSubmittingSave] = useState(false);
+  const editorAction = useAsyncAction();
+  const isSubmittingSave = editorAction.busy;
   const [imageUrl, setImageUrl] = useState(
     initialDraft?.imageUrl ?? initialEntry?.imageUrl ?? ''
   );
   const [saveState, setSaveState] = useState<SaveState>('saved');
   const [lastSavedTime, setLastSavedTime] = useState(formatTime());
-  const [helperMessage, setHelperMessage] = useState('');
+  const notify = useToast();
   const [isRecording, setIsRecording] = useState(false);
-  const [showEmotionPicker, setShowEmotionPicker] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [showPromptHelper, setShowPromptHelper] = useState(() => {
-    return !initialEntry?.content && !initialDraft?.content;
-  });
+  const [showPromptHelper, setShowPromptHelper] = useState(false);
   const [activePromptIndex, setActivePromptIndex] = useState(0);
 
   const contentRef = useRef<HTMLTextAreaElement>(null);
+  const promptButtonRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<any>(null);
 
   const latestDraftRef = useRef<JournalDraft>({
     title,
     content,
-    selectedEmotions,
     allowAiRef,
     imageUrl,
   });
-  latestDraftRef.current = { title, content, selectedEmotions, allowAiRef, imageUrl };
+  latestDraftRef.current = { title, content, allowAiRef, imageUrl };
   const skipDraftPersistenceRef = useRef(false);
 
   const currentPrompt = WRITING_PROMPTS[activePromptIndex % WRITING_PROMPTS.length];
@@ -181,7 +168,8 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
       : `${currentVal.trimEnd()}\n\n${starter}`;
 
     setContent(nextContent);
-    setHelperMessage('Đã thêm gợi ý vào bài viết. Hãy tiếp tục chia sẻ nhé!');
+    setShowPromptHelper(false);
+    notify('Đã thêm gợi ý vào bài viết. Hãy tiếp tục chia sẻ nhé!');
 
     requestAnimationFrame(() => {
       if (textarea) {
@@ -197,20 +185,12 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
     return combined ? combined.split(/\s+/).length : 0;
   }, [title, content]);
 
-  const canSave = Boolean(title.trim() || content.trim());
-  const primaryEmotion =
-    EMOTIONS.find((emotion) => selectedEmotions.includes(emotion.label)) || EMOTIONS[0];
-  const moodScore = primaryEmotion.score;
-  const liveSentiment = useMemo(
-    () => estimateVietnameseSentiment(`${title} ${content}`, moodScore),
-    [title, content, moodScore]
-  );
-
+  const canSave = Boolean(content.trim());
   const persistDraft = (draft: JournalDraft, updateUi = true): boolean => {
     if (skipDraftPersistenceRef.current) return true;
 
     try {
-      localStorage.setItem(draftKey, JSON.stringify(draft));
+      sessionStorage.setItem(draftKey, JSON.stringify(draft));
       if (updateUi) {
         setLastSavedTime(formatTime());
         setSaveState('saved');
@@ -227,20 +207,20 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
   const clearDraft = () => {
     skipDraftPersistenceRef.current = true;
     try {
-      localStorage.removeItem(draftKey);
+      sessionStorage.removeItem(draftKey);
     } catch {
-      setHelperMessage('Không thể xóa bản nháp trên thiết bị.');
+      notify('Không thể xóa bản nháp trên thiết bị.');
     }
   };
 
   useEffect(() => {
     setSaveState('saving');
     const timer = window.setTimeout(() => {
-      persistDraft({ title, content, selectedEmotions, allowAiRef, imageUrl });
+      persistDraft({ title, content, allowAiRef, imageUrl });
     }, 700);
 
     return () => window.clearTimeout(timer);
-  }, [allowAiRef, content, draftKey, imageUrl, selectedEmotions, title]);
+  }, [allowAiRef, content, draftKey, imageUrl, title]);
 
   useEffect(() => {
     const saveBeforePageExit = () => {
@@ -250,16 +230,11 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
     window.addEventListener('pagehide', saveBeforePageExit);
     window.addEventListener('beforeunload', saveBeforePageExit);
     return () => {
+      flushLatestDraft();
       window.removeEventListener('pagehide', saveBeforePageExit);
       window.removeEventListener('beforeunload', saveBeforePageExit);
     };
   }, [draftKey]);
-
-  useEffect(() => {
-    if (!helperMessage) return;
-    const timer = window.setTimeout(() => setHelperMessage(''), 3200);
-    return () => window.clearTimeout(timer);
-  }, [helperMessage]);
 
   useEffect(
     () => () => {
@@ -267,15 +242,6 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
     },
     []
   );
-
-  const toggleEmotion = (label: string) => {
-    setSelectedEmotions((current) => {
-      if (current.includes(label)) {
-        return current.length === 1 ? current : current.filter((item) => item !== label);
-      }
-      return current.length >= 3 ? [...current.slice(1), label] : [...current, label];
-    });
-  };
 
   const insertAtCursor = (text: string) => {
     const textarea = contentRef.current;
@@ -296,19 +262,19 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
   const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setHelperMessage('Vui lòng chọn một tệp hình ảnh.');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      notify('Vui lòng chọn ảnh PNG, JPEG hoặc WebP.');
       return;
     }
     if (file.size > 4 * 1024 * 1024) {
-      setHelperMessage('Ảnh cần nhỏ hơn 4 MB để lưu an toàn trên thiết bị.');
+      notify('Ảnh cần nhỏ hơn 4 MB để lưu an toàn trên thiết bị.');
       return;
     }
 
     const reader = new FileReader();
     reader.onload = () => {
       setImageUrl(String(reader.result));
-      setHelperMessage('Đã thêm ảnh kỷ niệm vào bài viết.');
+      notify('Đã thêm ảnh kỷ niệm vào bài viết.');
     };
     reader.readAsDataURL(file);
     event.target.value = '';
@@ -324,7 +290,7 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      setHelperMessage('Trình duyệt này chưa hỗ trợ nhập nội dung bằng giọng nói.');
+      notify('Trình duyệt này chưa hỗ trợ nhập nội dung bằng giọng nói.');
       return;
     }
 
@@ -341,51 +307,50 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
     };
     recognition.onerror = () => {
       setIsRecording(false);
-      setHelperMessage('Không thể ghi âm. Hãy kiểm tra quyền micro và thử lại.');
+      notify('Không thể ghi âm. Hãy kiểm tra quyền micro và thử lại.');
     };
     recognition.onend = () => setIsRecording(false);
     recognitionRef.current = recognition;
     recognition.start();
     setIsRecording(true);
-    setHelperMessage('Đang lắng nghe, chạm lại biểu tượng micro để dừng.');
+    notify('Đang lắng nghe, chạm lại biểu tượng micro để dừng.');
   };
 
   const handleSave = async () => {
-    if (!canSave || isSubmittingSave) {
+    if (isSubmittingSave) return;
+    if (!canSave) {
       contentRef.current?.focus();
-      setHelperMessage('Hãy viết ít nhất một dòng trước khi lưu nhật ký.');
+      notify('Hãy viết ít nhất một dòng trước khi lưu nhật ký.');
       return;
     }
 
-    setIsSubmittingSave(true);
+    await editorAction.run('save', async () => {
     try {
       await onSave({
         id: initialEntry?.id,
         title: title.trim() || 'Nhật ký không tên',
         content: content.trim(),
-        tag: primaryEmotion.label,
-        moodScore,
-        aiEstimateLabel: liveSentiment.aiEstimateLabel,
-        aiEstimateScore: liveSentiment.aiEstimateScore,
-        aiBarWidth: liveSentiment.aiBarWidth,
+        aiEstimateLabel: 'Chưa phân tích',
+        aiEstimateScore: 0,
+        aiBarWidth: 0,
         isEncrypted: true,
         allowAiRef,
         imageUrl: imageUrl || undefined,
       });
       clearDraft();
-    } catch {
+    } catch (error) {
       persistDraft(latestDraftRef.current);
-      setHelperMessage('Chưa lưu được nhật ký. Bản nháp vẫn được giữ trên thiết bị.');
-    } finally {
-      setIsSubmittingSave(false);
+      notify(errorMessage(error), 'error');
     }
+    });
   };
 
   const handleConfirmDelete = () => {
     if (!initialEntry?.id || !onDelete) return;
-    clearDraft();
-    setShowDeleteConfirm(false);
-    onDelete(initialEntry.id);
+    void editorAction.run('delete', async () => {
+      try { await onDelete(initialEntry.id); clearDraft(); setShowDeleteConfirm(false); }
+      catch { /* The API handler displays the error; the draft remains available. */ }
+    });
   };
 
   return (
@@ -408,7 +373,7 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
             {initialEntry ? 'Chỉnh sửa nhật ký' : 'Viết nhật ký'}
           </h1>
           <p className="truncate text-[10px] md:text-[11.5px] font-medium capitalize text-[#7A887F]">
-            {initialEntry?.date || formatDate(new Date())}
+            {formatDate(initialEntry ? new Date(initialEntry.checkinDate ? `${initialEntry.checkinDate}T12:00:00` : initialEntry.date) : new Date())}
           </p>
         </div>
 
@@ -425,140 +390,19 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
             </button>
           )}
 
-          <button
+          <LoadingButton loading={editorAction.pending === 'save'}
             onClick={handleSave}
             disabled={!canSave || isSubmittingSave}
             className="min-w-[68px] md:min-w-[92px] rounded-full bg-[var(--color-primary)] px-3.5 md:px-5 py-2 text-[12px] md:text-[13px] font-bold text-white transition hover:brightness-105 active:scale-95 disabled:cursor-not-allowed disabled:bg-[var(--color-text-secondary)]"
             type="button"
           >
-            {isSubmittingSave ? 'Đang lưu...' : 'Lưu bài'}
-          </button>
+            Lưu bài
+          </LoadingButton>
         </div>
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col px-4 pb-2 md:max-w-[760px] md:mx-auto md:w-full md:px-6">
-        <section className="mb-3 pt-1">
-          <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-[13px] font-bold text-[var(--color-primary)]">
-              Hôm nay bạn cảm thấy thế nào?
-            </h2>
-            {!showPromptHelper && (
-              <button
-                type="button"
-                onClick={() => setShowPromptHelper(true)}
-                className="flex items-center gap-1 text-[11.5px] font-semibold text-[var(--color-primary)] transition hover:opacity-80 active:scale-95"
-                title="Mở gợi ý khi chưa biết viết gì"
-              >
-                <span className="material-symbols-outlined text-[15px]">tips_and_updates</span>
-                <span>Gợi ý viết</span>
-              </button>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {selectedEmotions.map((label) => {
-              const emotion = EMOTIONS.find((item) => item.label === label);
-              return (
-                <button
-                  key={label}
-                  onClick={() => toggleEmotion(label)}
-                  aria-label={`Bỏ chọn ${label}`}
-                  className="flex items-center gap-1.5 rounded-full border border-[#78A884] bg-[var(--color-surface-mint)] px-3 py-2 text-[11.5px] font-medium text-[#356247] transition active:scale-95"
-                  type="button"
-                >
-                  <span className="material-symbols-outlined text-[16px]">
-                    {emotion?.icon || 'mood'}
-                  </span>
-                  <span>{label}</span>
-                  <span className="material-symbols-outlined text-[14px]">check</span>
-                </button>
-              );
-            })}
-            <button
-              onClick={() => setShowEmotionPicker((current) => !current)}
-              aria-expanded={showEmotionPicker}
-              className="flex items-center gap-1 rounded-full border border-transparent bg-white px-3 py-2 text-[11.5px] font-medium text-[var(--color-text-secondary)] transition hover:border-[var(--color-border)] active:scale-95"
-              type="button"
-            >
-              <span className="material-symbols-outlined text-[15px]">
-                {showEmotionPicker ? 'close' : 'add'}
-              </span>
-              {showEmotionPicker ? 'Đóng' : 'Thêm'}
-            </button>
-          </div>
-
-          {showEmotionPicker && (
-            <div className="mt-2 flex flex-wrap gap-2 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-2.5 shadow-sm">
-              {EMOTIONS.filter((emotion) => !selectedEmotions.includes(emotion.label)).map(
-                (emotion) => (
-                  <button
-                    key={emotion.label}
-                    onClick={() => toggleEmotion(emotion.label)}
-                    className="flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-medium text-[var(--color-text-secondary)] transition hover:bg-[var(--color-surface-mint)] hover:text-[var(--color-primary)]"
-                    type="button"
-                  >
-                    <span className="material-symbols-outlined text-[15px]">{emotion.icon}</span>
-                    {emotion.label}
-                  </button>
-                )
-              )}
-            </div>
-          )}
-        </section>
-
-        {showPromptHelper && (
-          <section
-            aria-label="Gợi ý viết nhật ký"
-            className="mb-3 rounded-2xl border border-[#D5E6DC] bg-[#EDF7F1] p-3 text-[12px] shadow-xs transition-all"
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-[#D8ECE0] pb-2">
-              <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-[var(--color-primary)]">
-                <span className="material-symbols-outlined text-[16px] text-[var(--color-primary)]">
-                  tips_and_updates
-                </span>
-                <span>Chưa biết viết gì? Thử gợi ý này:</span>
-              </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={handleCyclePrompt}
-                  className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--color-primary)] transition hover:bg-[#DEEFE5] active:scale-95"
-                  title="Xem câu hỏi khác"
-                >
-                  <span className="material-symbols-outlined text-[14px]">refresh</span>
-                  <span>Đổi câu khác</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPromptHelper(false)}
-                  aria-label="Đóng gợi ý viết"
-                  className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--color-text-secondary)] transition hover:bg-[#DEEFE5] active:scale-95"
-                >
-                  <span className="material-symbols-outlined text-[15px]">close</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="pt-2">
-              <p className="text-[13px] font-medium italic leading-relaxed text-[#234B38]">
-                “{currentPrompt.question}”
-              </p>
-
-              <div className="mt-2.5 flex items-center justify-between gap-2">
-                <span className="text-[10px] font-medium text-[#5B7B6A]">
-                  Chủ đề: {currentPrompt.category}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleApplyPrompt}
-                  className="flex items-center gap-1.5 rounded-full bg-[var(--color-primary)] px-3 py-1.5 text-[11.5px] font-semibold text-white shadow-xs transition hover:opacity-90 active:scale-95"
-                >
-                  <span className="material-symbols-outlined text-[14px]">edit</span>
-                  <span>Dùng gợi ý này</span>
-                </button>
-              </div>
-            </div>
-          </section>
-        )}
+        <p className="mb-3 text-xs text-[var(--color-text-secondary)]">Nhật ký và ảnh được lưu riêng tư. Tâm trạng được ghi nhận riêng trong check-in.</p>
 
         <section className="flex min-h-[360px] md:min-h-[460px] flex-1 flex-col overflow-hidden rounded-[20px] md:rounded-[24px] border border-[#DDDCD4] bg-white transition focus-within:border-[var(--color-secondary)] md:shadow-[0_4px_20px_rgba(31,92,67,0.04)]">
           <div className="px-3.5 md:px-6 pb-2 pt-3.5 md:pt-5">
@@ -566,7 +410,7 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
               Tiêu đề nhật ký
             </label>
             <input
-              id="journal-title"
+              id="journal-title" maxLength={255}
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               className="w-full border-0 bg-transparent p-0 text-[17px] md:text-[22px] font-bold leading-6 md:leading-8 text-[#2C4A37] placeholder:text-[var(--color-text-secondary)] focus:outline-none focus:ring-0"
@@ -583,7 +427,7 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
             </label>
             <textarea
               ref={contentRef}
-              id="journal-body"
+              id="journal-body" maxLength={10000}
               value={content}
               onChange={(event) => setContent(event.target.value)}
               className="min-h-[230px] md:min-h-[320px] w-full flex-1 resize-none border-0 bg-transparent p-0 text-[13.5px] md:text-[15.5px] font-normal leading-[1.85] md:leading-[1.9] text-[var(--color-text-primary)] placeholder:text-[var(--color-text-secondary)] focus:outline-none focus:ring-0"
@@ -632,29 +476,23 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
             </span>
           </div>
         </section>
+        <label htmlFor="journal-ai-consent" className="mt-4 mb-3 flex cursor-pointer items-center gap-2.5 text-[var(--color-primary)]">
+          <input id="journal-ai-consent" type="checkbox" disabled={isSubmittingSave} checked={allowAiRef} onChange={event => setAllowAiRef(event.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-primary)]" />
+          <span className="text-[13px] font-semibold">Cho phép AI tham khảo nhật ký này</span>
+        </label>
       </main>
-
-      {helperMessage && (
-        <div
-          className="fixed bottom-[72px] md:bottom-20 left-1/2 z-[70] w-[calc(100%-32px)] max-w-[388px] md:max-w-[440px] -translate-x-1/2 rounded-2xl bg-[var(--color-text-primary)] px-4 py-3 text-center text-[11.5px] md:text-[12.5px] font-medium text-white shadow-xl"
-          role="status"
-          aria-live="polite"
-        >
-          {helperMessage}
-        </div>
-      )}
 
       {showOptions && (
         <>
           <button
             onClick={() => setShowOptions(false)}
             aria-label="Đóng tùy chọn"
-            className="fixed inset-0 z-[54] bg-[var(--color-text-primary)]/15 backdrop-blur-[1px]"
+            className="ui-overlay fixed inset-0 z-[54] bg-[var(--color-text-primary)]/15 backdrop-blur-[1px]"
             type="button"
           />
           <section
             aria-label="Tùy chọn nhật ký"
-            className="fixed bottom-[66px] left-1/2 z-[55] w-[calc(100%-24px)] max-w-[396px] -translate-x-1/2 rounded-[22px] border border-[#E1E4DB] bg-[var(--color-surface)] p-4 shadow-[0_16px_48px_rgba(31,92,67,0.18)] md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-[440px] md:p-5"
+            className="ui-popover fixed bottom-[66px] left-1/2 z-[55] w-[calc(100%-24px)] max-w-[396px] -translate-x-1/2 rounded-[22px] border border-[#E1E4DB] bg-[var(--color-surface)] p-4 shadow-[0_16px_48px_rgba(31,92,67,0.18)] md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-[440px] md:p-5"
           >
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-[14px] font-bold text-[var(--color-primary)]">Tùy chọn bài viết</h2>
@@ -668,42 +506,7 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
               </button>
             </div>
 
-            <div className="mb-3 rounded-2xl bg-[var(--color-chart-background)] p-3">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-bold text-[var(--color-primary)]">Cảm xúc ước lượng (NLP)</span>
-                <span className="font-bold text-[var(--color-primary)]">
-                  {liveSentiment.aiEstimateLabel} · {liveSentiment.aiEstimateScore}/10
-                </span>
-              </div>
-              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--color-border)]">
-                <div
-                  className="h-full rounded-full bg-[var(--color-secondary)] transition-all duration-300"
-                  style={{ width: `${liveSentiment.aiBarWidth}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <label htmlFor="ai-toggle" className="text-[12px] font-bold text-[var(--color-primary)]">
-                  Cá nhân hóa trò chuyện AI
-                </label>
-                <p className="mt-0.5 text-[10.5px] leading-4 text-[var(--color-text-secondary)]">
-                  Cho phép MindCare tham khảo riêng bài viết này.
-                </p>
-              </div>
-              <label className="relative inline-flex shrink-0 cursor-pointer items-center">
-                <input
-                  id="ai-toggle"
-                  checked={allowAiRef}
-                  onChange={(event) => setAllowAiRef(event.target.checked)}
-                  className="peer sr-only"
-                  type="checkbox"
-                />
-                <span className="h-7 w-12 rounded-full bg-[var(--color-border)] transition peer-checked:bg-[var(--color-primary)]" />
-                <span className="absolute left-1 h-5 w-5 rounded-full bg-white shadow-sm transition-transform peer-checked:translate-x-5" />
-              </label>
-            </div>
+            <p className="text-sm mb-3">Chưa có phân tích cảm xúc cho bài viết. AI chỉ được dùng bài viết khi bạn cho phép ở cả bản ghi và Cài đặt.</p>
 
             {initialEntry?.id && onDelete && (
               <div className="mt-3 border-t border-[#ECEBE3] pt-3">
@@ -730,8 +533,8 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
 
       {/* 2-Step Delete Confirmation Modal */}
       {showDeleteConfirm && initialEntry?.id && onDelete && (
-        <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-[368px] rounded-[24px] border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-2xl space-y-3.5">
+        <div className="ui-overlay fixed inset-0 z-[75] flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
+          <div className="ui-dialog w-full max-w-[368px] rounded-[24px] border border-[var(--color-border)] bg-[var(--color-surface)] p-5 shadow-2xl space-y-3.5">
             <div className="flex items-center gap-2.5">
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FFF0E1] text-[#B44A3E]">
                 <span className="material-symbols-outlined text-[21px]">delete_forever</span>
@@ -741,7 +544,7 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
                   Xóa bài nhật ký này?
                 </h2>
                 <p className="text-[11px] text-[var(--color-text-secondary)]">
-                  {initialEntry.date}
+                  {formatDate(new Date(initialEntry.date))}
                 </p>
               </div>
             </div>
@@ -749,20 +552,20 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
               Trang viết <strong>“{title || initialEntry.title}”</strong> sẽ được xóa vĩnh viễn và không thể hoàn tác.
             </p>
             <div className="flex items-center gap-2.5 pt-1">
-              <button
+              <button disabled={editorAction.busy}
                 type="button"
                 onClick={() => setShowDeleteConfirm(false)}
                 className="flex-1 rounded-full border border-[var(--color-border)] bg-white py-2.5 text-[13px] font-bold text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)] transition"
               >
                 Giữ lại
               </button>
-              <button
+              <LoadingButton loading={editorAction.pending === 'delete'}
                 type="button"
                 onClick={handleConfirmDelete}
                 className="flex-1 rounded-full bg-[#B44A3E] py-2.5 text-[13px] font-bold text-white shadow-sm hover:brightness-105 active:scale-95 transition"
               >
                 Xác nhận xóa
-              </button>
+              </LoadingButton>
             </div>
           </div>
         </div>
@@ -790,8 +593,7 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
             <span className="material-symbols-outlined text-[18px]">format_quote</span>
           </button>
           <button
-            onClick={() => fileInputRef.current?.click()}
-            aria-label="Thêm ảnh"
+            aria-label="Thêm ảnh nhật ký" onClick={() => fileInputRef.current?.click()}
             className="flex h-9 w-9 items-center justify-center rounded-xl text-[#4F755C] transition hover:bg-[var(--color-surface-mint)] active:scale-95"
             type="button"
           >
@@ -802,7 +604,7 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
             onChange={handleImageUpload}
             className="hidden"
             type="file"
-            accept="image/*"
+            accept="image/png,image/jpeg,image/webp"
           />
           <button
             onClick={toggleRecording}
@@ -820,14 +622,10 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
             </span>
           </button>
           <button
-            onClick={() => setShowEmotionPicker((current) => !current)}
-            aria-label="Chọn cảm xúc"
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-[#4F755C] transition hover:bg-[var(--color-surface-mint)] active:scale-95"
-            type="button"
-          >
-            <span className="material-symbols-outlined text-[18px]">mood</span>
-          </button>
-          <button
+            ref={promptButtonRef}
+            aria-expanded={showPromptHelper}
+            aria-controls="journal-writing-prompts"
+            aria-haspopup="dialog"
             onClick={() => setShowPromptHelper((prev) => !prev)}
             aria-label="Gợi ý viết bài"
             title="Gợi ý ý tưởng viết"
@@ -852,6 +650,7 @@ export const JournalEditorScreen: React.FC<JournalEditorProps> = ({
           <span className="material-symbols-outlined text-[20px]">more_horiz</span>
         </button>
       </nav>
+      {showPromptHelper && <JournalPromptPopover id="journal-writing-prompts" anchor={promptButtonRef} prompt={currentPrompt} onNext={handleCyclePrompt} onApply={handleApplyPrompt} onClose={() => setShowPromptHelper(false)} />}
     </div>
   );
 };

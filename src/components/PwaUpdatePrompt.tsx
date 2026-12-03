@@ -1,3 +1,6 @@
+import { LoadingButton } from './LoadingButton';
+import { useAsyncAction } from '../hooks/useAsyncAction';
+import { useToast } from './ToastProvider';
 import React, { useEffect, useRef } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
@@ -8,6 +11,8 @@ interface PwaUpdatePromptProps {
 
 export const PwaUpdatePrompt: React.FC<PwaUpdatePromptProps> = ({ isComposing }) => {
   const intervalRef = useRef<number | null>(null);
+  const updateAction = useAsyncAction();
+  const notify = useToast();
 
   const {
     needRefresh: [needRefresh, setNeedRefresh],
@@ -42,7 +47,7 @@ export const PwaUpdatePrompt: React.FC<PwaUpdatePromptProps> = ({ isComposing })
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-[max(5.5rem,calc(env(safe-area-inset-bottom)+4.75rem))] md:bottom-6 right-4 left-4 md:left-auto md:w-[360px] z-[60] rounded-[22px] border border-[var(--color-border)] bg-[var(--color-surface)]/95 backdrop-blur-md p-4 shadow-[0_12px_36px_rgba(31,92,67,0.16)]"
+      className="ui-popover fixed bottom-[max(5.5rem,calc(env(safe-area-inset-bottom)+4.75rem))] md:bottom-6 right-4 left-4 md:left-auto md:w-[360px] z-[60] rounded-[22px] border border-[var(--color-border)] bg-[var(--color-surface)]/95 backdrop-blur-md p-4 shadow-[0_12px_36px_rgba(31,92,67,0.16)]"
     >
       <div className="flex items-start gap-3">
         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--color-surface-mint)] text-[var(--color-primary)]">
@@ -56,13 +61,13 @@ export const PwaUpdatePrompt: React.FC<PwaUpdatePromptProps> = ({ isComposing })
             Cập nhật để nhận các cải tiến mới nhất mà không ảnh hưởng dữ liệu của bạn.
           </p>
           <div className="mt-3 flex items-center gap-2">
-            <button
+            <LoadingButton loading={updateAction.busy}
               type="button"
-              onClick={() => updateServiceWorker(true)}
+              onClick={() => { void updateAction.run('update', async () => { try { await updateServiceWorker(true); } catch { notify('Chưa cập nhật được ứng dụng. Bạn hãy thử lại.', 'error'); } }); }}
               className="rounded-full bg-[var(--color-primary)] px-4 py-1.5 text-[12px] font-bold text-white transition hover:opacity-95 active:scale-95 cursor-pointer"
             >
               Cập nhật ngay
-            </button>
+            </LoadingButton>
             <button
               type="button"
               onClick={() => setNeedRefresh(false)}

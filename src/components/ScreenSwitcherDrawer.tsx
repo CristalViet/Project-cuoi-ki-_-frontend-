@@ -5,6 +5,7 @@ interface ScreenSwitcherProps {
   currentTab: MainTab;
   currentSub: SubScreen;
   currentRiskTier?: RiskTier;
+  riskAvailable?: boolean;
   onSelectScreen: (tab: MainTab, sub: SubScreen) => void;
   onOpenCounselorTriage?: () => void;
   onOpenCrisisDrawer?: () => void;
@@ -14,6 +15,7 @@ export const ScreenSwitcherDrawer: React.FC<ScreenSwitcherProps> = ({
   currentTab,
   currentSub,
   currentRiskTier = 'L0',
+  riskAvailable = true,
   onSelectScreen,
   onOpenCounselorTriage,
   onOpenCrisisDrawer,
@@ -33,11 +35,11 @@ export const ScreenSwitcherDrawer: React.FC<ScreenSwitcherProps> = ({
     { id: 'journal_edit', tab: 'journal', sub: 'journal_edit', name: 'Soạn thảo nhật ký', imageRef: 'Image 2', icon: 'edit_note' },
     { id: 'breathing', tab: 'home', sub: 'breathing', name: 'Hít thở 4-7-8', imageRef: 'Image 4', icon: 'air' },
     { id: 'checkin', tab: 'home', sub: 'checkin', name: 'Check-in cảm xúc', imageRef: 'Image 24', icon: 'favorite' },
-    { id: 'ai', tab: 'ai', sub: null, name: 'MindCare AI · Mochi SSE', imageRef: 'Image 22', icon: 'smart_toy' },
+    { id: 'ai', tab: 'ai', sub: null, name: 'MindCare AI · Mochi', imageRef: 'Image 22', icon: 'smart_toy' },
     { id: 'sharing', tab: 'home', sub: 'sharing', name: 'Hòm thư Ẩn danh (Kiểm duyệt AI)', imageRef: 'Mailbox', icon: 'mail' },
     { id: 'stats', tab: 'stats', sub: null, name: 'Thống kê & Thấu hiểu', imageRef: 'Image 20', icon: 'bar_chart' },
     { id: 'selfcare', tab: 'home', sub: 'selfcare', name: 'Chăm sóc bản thân', imageRef: 'Image 10', icon: 'spa' },
-    { id: 'contacts', tab: 'home', sub: 'contacts', name: 'Người hỗ trợ tin cậy & SOS', imageRef: 'Image 14', icon: 'shield' },
+    { id: 'contacts', tab: 'home', sub: 'contacts', name: 'Người hỗ trợ tin cậy', imageRef: 'Image 14', icon: 'shield' },
     { id: 'settings', tab: 'home', sub: 'settings', name: 'Cài đặt & Quyền riêng tư', imageRef: 'Image 12', icon: 'settings' },
     { id: 'onboarding', tab: 'home', sub: 'onboarding', name: 'Chào đón & Giới thiệu', imageRef: 'Image 16', icon: 'school' },
   ];
@@ -58,7 +60,7 @@ export const ScreenSwitcherDrawer: React.FC<ScreenSwitcherProps> = ({
           onClick={() => setIsOpen(!isOpen)}
           className="flex items-center gap-1.5 px-2.5 py-1.5 md:px-3.5 md:py-2 rounded-full bg-[#1F5C43]/92 hover:bg-[#1F5C43] text-white text-[11px] font-semibold shadow-[0_6px_20px_rgba(31,92,67,0.22)] backdrop-blur-md active:scale-95 transition-all border border-white/20 cursor-pointer"
           type="button"
-          aria-label={`Mở bảng điều hướng nhanh và an toàn (${currentRiskTier})`}
+          aria-label={`Mở bảng điều hướng nhanh và an toàn (${riskAvailable ? currentRiskTier : 'Chưa đánh giá'})`}
           title="Chọn trực tiếp các màn hình & Bảng điều phối Chuyên gia"
         >
           <span className="material-symbols-outlined text-[15px] text-[#DDEBCF]">grid_view</span>
@@ -66,15 +68,15 @@ export const ScreenSwitcherDrawer: React.FC<ScreenSwitcherProps> = ({
           <span className="sm:hidden">Màn hình</span>
           <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-1.5 py-0.5 text-[10px] font-bold tracking-wide">
             <span className={`w-1.5 h-1.5 rounded-full ${tierDotCls[currentRiskTier]}`} />
-            {currentRiskTier}
+            {riskAvailable ? currentRiskTier : 'Chưa đánh giá'}
           </span>
         </button>
       </div>
 
       {/* Drawer Overlay */}
       {isOpen && (
-        <div className="fixed inset-0 z-[75] bg-black/50 backdrop-blur-xs flex justify-end">
-          <div className="w-full max-w-[350px] bg-surface-card h-full flex flex-col shadow-2xl border-l border-border-subtle overflow-hidden">
+        <div className="ui-overlay fixed inset-0 z-[75] bg-black/50 backdrop-blur-xs flex justify-end">
+          <div className="ui-drawer w-full max-w-[350px] bg-surface-card h-full flex flex-col shadow-2xl border-l border-border-subtle overflow-hidden">
             {/* Drawer Header */}
             <div className="p-4 bg-page-background border-b border-border-subtle flex items-center justify-between">
               <div>
@@ -117,7 +119,7 @@ export const ScreenSwitcherDrawer: React.FC<ScreenSwitcherProps> = ({
                       Bảng Điều Phối Chuyên Gia (HITL)
                     </span>
                     <span className="text-[10.5px] text-white/80 block truncate">
-                      Hàng đợi P0/P1 · SBAR · XAI · SHA-256 Audit
+                      Danh sách yêu cầu hỗ trợ và phân công xem xét
                     </span>
                   </div>
                 </button>
@@ -137,7 +139,7 @@ export const ScreenSwitcherDrawer: React.FC<ScreenSwitcherProps> = ({
                   </div>
                   <div className="min-w-0 flex-1">
                     <span className="text-[12.5px] font-bold block truncate">
-                      Phao An Toàn Sơ Cứu WHO PFA
+                      Kế hoạch an toàn và yêu cầu hỗ trợ
                     </span>
                     <span className="text-[10.5px] text-text-secondary block truncate">
                       115 · 111 · 096 306 1414 · Warm SOS

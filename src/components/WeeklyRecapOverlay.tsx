@@ -1,13 +1,17 @@
+import { LoadingButton } from './LoadingButton';
+import './WeeklyRecapOverlay.css';
+import { useAsyncAction } from '../hooks/useAsyncAction';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { CheckIn, JournalEntry } from '../types';
-import { MochiHappyCompanion } from './MochiIllustrations';
+import { WELLNESS_EXERCISES, WellnessExerciseId } from '../data/wellnessExercises';
 
 interface WeeklyRecapOverlayProps {
   isOpen: boolean;
   isShort?: boolean;
   checkIns?: CheckIn[];
   journals?: JournalEntry[];
-  completedExerciseCount?: number;
+  completedExerciseIds?: WellnessExerciseId[];
+  favoriteJournalIds?: string[];
   onClose: () => void;
   onNavigateStats: () => void;
   onOpenCheckIn: () => void;
@@ -102,12 +106,46 @@ function buildSegmentedSmoothPaths(
   return { segments, dots };
 }
 
+type RecapTheme = 'intro' | 'visits' | 'journal' | 'mood' | 'stress' | 'practice' | 'moments';
+
+function RecapSlide({ theme, children }: { theme: RecapTheme; children: React.ReactNode }) {
+  return (
+    <div className={`recap-slide recap-theme-${theme}`}>
+      <div className="recap-ornaments" aria-hidden="true">
+        <div className="recap-glow" />
+        <div className="recap-ring" />
+      </div>
+      <div className="recap-content">{children}</div>
+    </div>
+  );
+}
+
+function RecapLineChart({ chart, columns, metric }: {
+  chart: ReturnType<typeof buildSegmentedSmoothPaths>;
+  columns: { label: string; shortDate: string; mood: number | null; stress: number | null }[];
+  metric: 'mood' | 'stress';
+}) {
+  return (
+    <svg className={`recap-line-chart recap-fade-up recap-delay-${metric === 'mood' ? 2 : 3}`}
+      viewBox="0 0 320 110" fill="none" role="img"
+      aria-label={`${metric === 'mood' ? 'Tâm trạng' : 'Stress'} trong 7 ngày. ${columns.map(col => `${col.label} ${col.shortDate}: ${col[metric] === null ? 'chưa ghi nhận' : `${col[metric]}/10`}`).join('; ')}`}>
+      {[20, 54, 88].map(y => <line key={y} x1="8" y1={y} x2="312" y2={y} stroke="currentColor" strokeOpacity="0.14" strokeDasharray="3 3" />)}
+      {chart.segments.map((d, index) => <path key={index} d={d} stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />)}
+      {chart.dots.map(dot => <circle key={dot.idx} cx={dot.x} cy={dot.y} r={dot.isolated ? 5.5 : 4.5}
+        fill="currentColor" stroke={dot.isolated ? 'var(--recap-dot-outline)' : 'none'} strokeWidth="2" />)}
+      {columns.map((col, index) => <text key={col.label} x={X_COORDS[index]} y="106" fill="currentColor"
+        opacity={col[metric] === null ? 0.4 : 0.85} fontSize="10.5" fontWeight="600" textAnchor="middle">{col.label}</text>)}
+    </svg>
+  );
+}
+
 export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
   isOpen,
   isShort = false,
   checkIns = [],
   journals = [],
-  completedExerciseCount = 0,
+  completedExerciseIds = [],
+  favoriteJournalIds = [],
   onClose,
   onNavigateStats,
   onOpenCheckIn,
@@ -117,6 +155,7 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
   const [progress, setProgress] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
+  const shareAction = useAsyncAction();
   const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [isReducedMotion, setIsReducedMotion] = useState(false);
   const [forceFullSlides, setForceFullSlides] = useState(false);
@@ -149,7 +188,7 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
     const dateRangeLabel = sameMonth
       ? `${startMidnight.getDate()} – ${todayMidnight.getDate()} tháng ${
           todayMidnight.getMonth() + 1
-        }, ${todayMidnight.getFullYear()}`
+        }`
       : `${String(startMidnight.getDate()).padStart(2, '0')}/${String(
           startMidnight.getMonth() + 1
         ).padStart(2, '0')} – ${String(todayMidnight.getDate()).padStart(2, '0')}/${String(
@@ -187,20 +226,19 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
       }
     }
 
-    // Map exact 7 rolling days onto the 7 columns T2..CN (every weekday occurs once in 7 consecutive days)
-    const rollingDaysByWeekday = new Map<number, Date>();
+    // Keep the rolling seven days in time order, including across a week boundary.
+    const rollingDays: Date[] = [];
     const chronologicalCheckIns: CheckIn[] = [];
     for (let offset = 0; offset < 7; offset++) {
       const d = new Date(startMidnight);
       d.setDate(startMidnight.getDate() + offset);
-      const wIdx = (d.getDay() + 6) % 7; // 0 = T2 .. 6 = CN
-      rollingDaysByWeekday.set(wIdx, d);
+      rollingDays.push(d);
       const ci = checkInByDate.get(toDateKey(d));
       if (ci) chronologicalCheckIns.push(ci);
     }
 
-    const columns = WEEKDAY_LABELS.map((label, wIdx) => {
-      const dateObj = rollingDaysByWeekday.get(wIdx) || todayMidnight;
+    const columns = rollingDays.map((dateObj) => {
+      const wIdx = (dateObj.getDay() + 6) % 7;
       const dateKey = toDateKey(dateObj);
       const shortDate = `${String(dateObj.getDate()).padStart(2, '0')}/${String(
         dateObj.getMonth() + 1
@@ -210,16 +248,16 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
       const isToday = dateKey === endKey;
 
       return {
-        label,
+        label: WEEKDAY_LABELS[wIdx],
         fullWeekday: WEEKDAY_FULL_NAMES[wIdx],
         dateKey,
         shortDate,
         isToday,
         hasCheckIn: Boolean(ci),
-        hasActivity: Boolean(ci) || words > 0,
-        mood: ci ? ci.mood : null,
-        stress: ci ? ci.stress : null,
-        sleepHours: ci ? ci.sleepHours : null,
+        hasActivity: Boolean(ci) || wordsByDate.has(dateKey),
+        mood: ci && !ci.missingFields?.includes('mood') && Number.isFinite(ci.mood) ? ci.mood : null,
+        stress: ci && !ci.missingFields?.includes('stress') && Number.isFinite(ci.stress) ? ci.stress : null,
+        sleepHours: ci && !ci.missingFields?.includes('sleepHours') && Number.isFinite(ci.sleepHours) ? ci.sleepHours : null,
         words,
       };
     });
@@ -228,10 +266,6 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
     const activeDaysCount = columns.filter((c) => c.hasActivity).length;
     const journalCount = journalsInWeek.length;
     const totalWords = Array.from(wordsByDate.values()).reduce((s, v) => s + v, 0);
-    const allTimeWords = journals.reduce(
-      (s, j) => s + countVietnameseWords(`${j.title || ''} ${j.content || ''}`),
-      0
-    );
 
     const maxWordCol = columns.reduce(
       (best, col) => (col.words > best.words ? col : best),
@@ -259,12 +293,12 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
       validMoodCols.length === 0
         ? { emoji: '🌱', text: 'Đang chờ ghi nhận' }
         : avgMood >= 7.5
-          ? { emoji: '😊', text: 'Tích cực & Ấm áp' }
+          ? { emoji: '😊', text: 'Khá vui' }
           : avgMood >= 5.5
-            ? { emoji: '🙂', text: 'Khá ổn định' }
+            ? { emoji: '🙂', text: 'Khá ổn' }
             : avgMood >= 4
-              ? { emoji: '🌿', text: 'Đang cân bằng lại' }
-              : { emoji: '🫂', text: 'Cần nghỉ ngơi dịu dàng' };
+              ? { emoji: '🌿', text: 'Đang cân bằng' }
+              : { emoji: '🫂', text: 'Cần chút dịu dàng' };
 
     // Stress stats & actual delta
     const validStressCols = columns.filter((c) => c.stress !== null);
@@ -280,19 +314,21 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
 
     let stressDelta: number | null = null;
     let stressComparisonBasis = '';
-    if (validStressCols.length > 0 && prevWeekCheckIns.length > 0) {
+    const previousStress = prevWeekCheckIns.filter(c => !c.missingFields?.includes('stress') && Number.isFinite(c.stress));
+    const currentStress = chronologicalCheckIns.filter(c => !c.missingFields?.includes('stress') && Number.isFinite(c.stress));
+    if (validStressCols.length > 0 && previousStress.length > 0) {
       const prevAvg =
-        prevWeekCheckIns.reduce((s, c) => s + c.stress, 0) / prevWeekCheckIns.length;
+        previousStress.reduce((s, c) => s + c.stress, 0) / previousStress.length;
       stressDelta = Number((avgStress - prevAvg).toFixed(1));
-      stressComparisonBasis = 'so với 7 ngày trước đó';
-    } else if (chronologicalCheckIns.length >= 2) {
-      const mid = Math.floor(chronologicalCheckIns.length / 2);
-      const firstHalf = chronologicalCheckIns.slice(0, mid);
-      const secondHalf = chronologicalCheckIns.slice(mid);
+      stressComparisonBasis = 'tuần trước';
+    } else if (currentStress.length >= 2) {
+      const mid = Math.floor(currentStress.length / 2);
+      const firstHalf = currentStress.slice(0, mid);
+      const secondHalf = currentStress.slice(mid);
       const earlyAvg = firstHalf.reduce((s, c) => s + c.stress, 0) / firstHalf.length;
       const lateAvg = secondHalf.reduce((s, c) => s + c.stress, 0) / secondHalf.length;
       stressDelta = Number((lateAvg - earlyAvg).toFixed(1));
-      stressComparisonBasis = 'so với đầu kỳ';
+      stressComparisonBasis = 'đầu kỳ';
     }
 
     // Sleep stats across 7 days
@@ -306,30 +342,24 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
             ).toFixed(1)
           )
         : 0;
-    const goodSleepNights = validSleepCols.filter((c) => (c.sleepHours || 0) >= 7).length;
 
-    // Self-care practice minutes (exact durations from completed exercises: ~3 min/exercise)
-    const practiceCount = Math.max(0, completedExerciseCount);
-    const practiceMinutes =
-      practiceCount === 0
-        ? 0
-        : practiceCount === 1
-          ? 3
-          : practiceCount === 2
-            ? 5
-            : practiceCount === 3
-              ? 7
-              : practiceCount * 2 + 1;
+    // The app records daily completed exercise IDs, not weekly sessions or elapsed minutes.
+    const completedExercises = WELLNESS_EXERCISES.filter(exercise => completedExerciseIds.includes(exercise.id));
+    const favoriteEntries = journalsInWeek.filter(entry => favoriteJournalIds.includes(entry.id));
+    const moments = [...(favoriteEntries.length > 0 ? favoriteEntries : journalsInWeek)]
+      .sort((a, b) => extractEntryDateKey(b.date, b.createdAt).localeCompare(extractEntryDateKey(a.date, a.createdAt)) || b.createdAt - a.createdAt)
+      .slice(0, 3);
 
     return {
       dateRangeLabel,
       columns,
       checkedInDaysCount,
+      moodDaysCount: validMoodCols.length,
+      stressDaysCount: validStressCols.length,
+      sleepDaysCount: validSleepCols.length,
       activeDaysCount,
       journalCount,
       totalWords,
-      allTimeJournals: journals.length,
-      allTimeWords,
       maxWordCol,
       maxWordsVal,
       avgMood,
@@ -339,11 +369,12 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
       stressDelta,
       stressComparisonBasis,
       avgSleep,
-      goodSleepNights,
-      practiceCount,
-      practiceMinutes,
+      practiceCount: completedExercises.length,
+      practiceTitle: completedExercises.length === 1 ? completedExercises[0].title : 'Tự chăm sóc mỗi ngày',
+      moments,
+      hasFavoriteMoments: favoriteEntries.length > 0,
     };
-  }, [checkIns, journals, completedExerciseCount]);
+  }, [checkIns, journals, completedExerciseIds, favoriteJournalIds]);
 
   const moodSvg = useMemo(() => {
     const pts = recap.columns.map((col, idx) => ({
@@ -429,6 +460,7 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (showShareModal && e.key !== 'Escape') return;
       if (e.key === 'ArrowRight') {
         if (currentSlide < totalSlides - 1) {
           setCurrentSlide((prev) => prev + 1);
@@ -467,24 +499,23 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
       );
     }
     if (!useSelectiveFlags || shareIncludeMoodSleep) {
-      const moodPart =
-        recap.checkedInDaysCount > 0
-          ? `Mood TB ${formatComma(recap.avgMood)}/10 · Stress TB ${formatComma(
-              recap.avgStress
-            )}/10 · Giấc ngủ TB ${formatComma(recap.avgSleep)}h/đêm`
-          : 'Đang bắt đầu ghi nhận nhịp cảm xúc & giấc ngủ';
-      lines.push(`• Nhịp sinh học: ${moodPart}`);
+      const recordedStats = [
+        recap.moodDaysCount > 0 ? `Mood TB ${formatComma(recap.avgMood)}/10` : null,
+        recap.stressDaysCount > 0 ? `Stress TB ${formatComma(recap.avgStress)}/10` : null,
+        recap.sleepDaysCount > 0 ? `Giấc ngủ TB ${formatComma(recap.avgSleep)}h/đêm` : null,
+      ].filter(Boolean);
+      lines.push(`• Nhịp trong tuần: ${recordedStats.length ? recordedStats.join(' · ') : 'Chưa có ghi nhận'}`);
     }
     if (!useSelectiveFlags || shareIncludePractice) {
       lines.push(
-        `• Tự chăm sóc: ${recap.practiceCount} bài thực hành (${recap.practiceMinutes} phút lắng lại)`
+        `• Tự chăm sóc hôm nay: ${recap.practiceCount} bài tập đã hoàn thành`
       );
     }
     lines.push('✨ Từng bước nhỏ dịu dàng đều đáng trân trọng.');
     return lines.join('\n');
   };
 
-  const triggerShareOrCopy = async (useSelectiveFlags = false) => {
+  const triggerShareOrCopy = (useSelectiveFlags = false) => shareAction.run('share', async () => {
     const summaryText = buildSummaryText(useSelectiveFlags);
 
     // Always attempt clipboard copy so user reliably has it in clipboard
@@ -525,7 +556,7 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
 
     setShareNotice('Đã sao chép bản tóm tắt hành trình tuần ấm áp vào bộ nhớ tạm!');
     setShowShareModal(false);
-  };
+  });
 
   const handleNext = () => {
     if (currentSlide < totalSlides - 1) {
@@ -545,17 +576,19 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-[#06150F]/95 md:p-6 select-none"
+      className="ui-overlay fixed inset-0 z-[100] flex items-center justify-center bg-[#06150F]/95 md:p-6 select-none"
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).closest('button')) return;
         setIsPaused(true);
       }}
       onMouseUp={() => setIsPaused(false)}
+      onMouseLeave={() => setIsPaused(false)}
       onTouchStart={(e) => {
         if ((e.target as HTMLElement).closest('button')) return;
         setIsPaused(true);
       }}
       onTouchEnd={() => setIsPaused(false)}
+      onTouchCancel={() => setIsPaused(false)}
     >
       {/* Desktop Prev Arrow */}
       <button
@@ -570,7 +603,7 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
         <span className="material-symbols-outlined">chevron_left</span>
       </button>
 
-      <div className="relative flex h-full w-full max-w-[440px] md:max-w-[460px] md:max-h-[820px] md:rounded-[32px] md:border md:border-white/15 flex-col overflow-hidden text-white shadow-2xl">
+      <div className="ui-dialog relative flex h-full w-full max-w-[440px] md:max-w-[460px] md:max-h-[820px] md:rounded-[32px] md:border md:border-white/15 bg-[#06150F] flex-col overflow-hidden text-white shadow-2xl">
         {/* Top Progress Bar */}
         <div className="relative z-30 flex gap-1 px-4 pt-12 md:pt-6">
           {Array.from({ length: totalSlides }).map((_, idx) => {
@@ -595,7 +628,7 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
         {/* Header bar below progress */}
         <div className="relative z-30 flex items-center justify-between px-4 pt-2.5">
           <span className="text-[13px] font-semibold text-white/85">
-            Nhìn lại tuần qua · {recap.dateRangeLabel}
+            Nhìn lại tuần qua
           </span>
           <button
             onClick={onClose}
@@ -607,654 +640,201 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
           </button>
         </div>
 
-        {/* 32% Left and 68% Right Tap Zones */}
-        <div
-          onClick={handlePrev}
-          title="Chạm bên trái để lùi"
-          className="absolute bottom-0 left-0 top-[88px] z-10 w-[32%] cursor-pointer"
-        />
-        <div
-          onClick={handleNext}
-          title="Chạm bên phải để tiến"
-          className="absolute bottom-0 right-0 top-[88px] z-10 w-[68%] cursor-pointer"
-        />
-
         {/* Slides Content */}
-        <div className="relative flex flex-1 overflow-hidden">
+        <div
+          key={`${effectiveShort ? 'short' : 'full'}-${currentSlide}`}
+          className="recap-stage relative flex flex-1 overflow-hidden"
+          data-paused={isPaused || showShareModal}
+          role="group"
+          aria-label={`Trang ${currentSlide + 1} / ${totalSlides}`}
+          onClick={(event) => {
+            if ((event.target as HTMLElement).closest('button')) return;
+            const bounds = event.currentTarget.getBoundingClientRect();
+            if (event.clientX - bounds.left < bounds.width * 0.32) handlePrev();
+            else handleNext();
+          }}
+        >
           {!effectiveShort && (
             <>
-              {/* Slide 0: Tuần của bạn (Khoảng ngày thực tế 7 ngày gần nhất) */}
               {currentSlide === 0 && (
-                <div className="absolute inset-0 flex flex-col justify-center bg-gradient-to-br from-[#1F5C43] to-[#123728] px-7 py-9 text-white">
-                  <div className="pointer-events-none absolute -right-16 -top-16 h-[320px] w-[320px] rounded-full bg-radial from-white/20 to-transparent" />
-                  <div className="pointer-events-none absolute -bottom-16 -left-16 h-[300px] w-[300px] rounded-full border-[1.5px] border-white/15" />
-                  <div className="relative z-20">
-                    <MochiHappyCompanion className="w-24 h-24 mb-3" />
-                    <p className="text-[13px] font-semibold uppercase tracking-wider text-white/85">
-                      ✦ MindCare · Story 7 ngày gần nhất
-                    </p>
-                    <h1 className="mt-2 text-[38px] font-extrabold leading-[1.15] tracking-tight">
-                      Tuần của bạn
-                    </h1>
-                    <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-1 text-[15px] font-semibold text-white">
-                      <span className="material-symbols-outlined text-[17px]">date_range</span>
-                      <span>{recap.dateRangeLabel}</span>
-                    </p>
-                    <p className="mt-4 text-[16.5px] leading-relaxed text-white/90">
-                      {recap.activeDaysCount > 0
-                        ? `Trong 7 ngày qua, bạn đã dành ${recap.activeDaysCount} ngày lắng nghe cảm xúc và ghi lại những điều nhỏ đáng nhớ.`
-                        : 'Một không gian tĩnh lặng để nhìn lại nhịp sống 7 ngày gần nhất của riêng bạn.'}
-                    </p>
-                  </div>
-                </div>
+                <RecapSlide theme="intro">
+                  <p className="recap-kicker recap-fade-up recap-delay-0">✦ MindCare · Nhìn lại</p>
+                  <h1 className="recap-hero recap-fade-up recap-delay-1">Tuần của bạn</h1>
+                  <p className="recap-body recap-date recap-fade-up recap-delay-2">{recap.dateRangeLabel}</p>
+                  <p className="recap-body recap-fade-up recap-delay-3">Một vài điều nhỏ đáng nhớ, chỉ dành cho bạn.</p>
+                </RecapSlide>
               )}
 
-              {/* Slide 1: Bạn đã check-in (X / 7 ngày) */}
               {currentSlide === 1 && (
-                <div className="absolute inset-0 flex flex-col justify-center bg-gradient-to-br from-[#FAF7EE] to-[#DDEBCF] px-7 py-9 text-[#285C3D]">
-                  <div className="pointer-events-none absolute -right-16 -top-16 h-[320px] w-[320px] rounded-full bg-radial from-[#1F5C43]/10 to-transparent" />
-                  <div className="pointer-events-none absolute -bottom-16 -left-16 h-[300px] w-[300px] rounded-full border-[1.5px] border-[#1F5C43]/15" />
-                  <div className="relative z-20">
-                    <p className="text-[14px] font-semibold uppercase tracking-wider text-[#285C3D]/85">
-                      Số ngày đã Check-in
-                    </p>
-                    <div className="my-3 flex items-baseline gap-2.5">
-                      <span className="text-[96px] font-extrabold leading-none tracking-[-0.04em] tabular-nums">
-                        {recap.checkedInDaysCount}
-                      </span>
-                      <span className="text-[22px] font-semibold text-[#285C3D]/80">/ 7 ngày</span>
-                    </div>
-
-                    {/* Đầy đủ 7 cột từ T2 đến CN */}
-                    <div className="my-5 grid grid-cols-7 gap-1.5">
-                      {recap.columns.map((col) => (
-                        <div key={col.label} className="flex flex-col items-center gap-1">
-                          <div
-                            className={`flex h-[38px] w-[38px] items-center justify-center rounded-full text-[12px] font-bold transition ${
-                              col.hasCheckIn
-                                ? 'bg-[#1F5C43] text-white shadow-sm'
-                                : 'border-[1.5px] border-dashed border-[#AC9583] text-[#A7683F]'
-                            } ${col.isToday ? 'ring-2 ring-[#E78A45] ring-offset-2 ring-offset-[#EEF5E4]' : ''}`}
-                          >
-                            {col.label}
-                          </div>
-                          <span className="text-[9.5px] font-medium text-[#756455] tabular-nums">
-                            {col.shortDate}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-
-                    <p className="text-[16.5px] leading-relaxed text-[#285C3D]/90">
-                      {recap.checkedInDaysCount > 0
-                        ? 'Mỗi lần check-in đều giúp Mochi hiểu nhịp năng lượng và giấc ngủ của bạn rõ hơn.'
-                        : 'Chưa có lượt check-in nào trong 7 ngày qua — bất cứ lúc nào bạn ghé lại đều là khởi đầu đẹp.'}
-                    </p>
+                <RecapSlide theme="visits">
+                  <p className="recap-kicker recap-fade-up recap-delay-0">Bạn đã ghé lại</p>
+                  <div className="recap-number-row recap-pop recap-delay-1">
+                    <span className="recap-number">{recap.activeDaysCount}</span>
+                    <span className="recap-unit">/ 7 ngày</span>
                   </div>
-                </div>
-              )}
-
-              {/* Slide 2: Nhật ký & Tổng số từ thực tế */}
-              {currentSlide === 2 && (
-                <div className="absolute inset-0 flex flex-col justify-center bg-gradient-to-br from-[#285C3D] to-[#173B27] px-7 py-9 text-white">
-                  <div className="pointer-events-none absolute -right-16 -top-16 h-[320px] w-[320px] rounded-full bg-radial from-white/20 to-transparent" />
-                  <div className="pointer-events-none absolute -bottom-16 -left-16 h-[300px] w-[300px] rounded-full border-[1.5px] border-white/15" />
-                  <div className="relative z-20">
-                    <p className="text-[14px] font-semibold uppercase tracking-wider text-white/85">
-                      Nhật ký 7 ngày qua
-                    </p>
-                    <div className="my-3 flex items-baseline gap-2.5">
-                      <span className="text-[96px] font-extrabold leading-none tracking-[-0.04em] tabular-nums">
-                        {recap.journalCount}
-                      </span>
-                      <span className="text-[22px] font-semibold text-white/85">bài nhật ký</span>
-                    </div>
-                    <p className="text-[16px] leading-relaxed text-white/90">
-                      {recap.journalCount > 0
-                        ? `Tổng cộng ${recap.totalWords.toLocaleString('vi-VN')} từ bạn đã gửi gắm. ${recap.maxWordCol.fullWeekday} (${recap.maxWordCol.shortDate}) là ngày bạn viết nhiều nhất.`
-                        : recap.allTimeJournals > 0
-                          ? `7 ngày qua bạn chưa viết bài mới (tổng hành trình đã lưu ${recap.allTimeJournals} bài · ${recap.allTimeWords.toLocaleString('vi-VN')} từ).`
-                          : 'Bạn chưa viết bài nhật ký nào trong tuần này. Vài dòng nhỏ cũng giúp lòng nhẹ hơn.'}
-                    </p>
-
-                    {/* Bar chart đầy đủ 7 cột T2 -> CN */}
-                    <div className="relative mt-7 flex h-[116px] items-end justify-between gap-2 border-b border-white/20 pb-7">
-                      {recap.columns.map((col) => {
-                        const isMax = col.words > 0 && col.words === recap.maxWordsVal;
-                        const pct =
-                          col.words > 0 ? Math.max(14, (col.words / recap.maxWordsVal) * 100) : 6;
-                        return (
-                          <div
-                            key={col.label}
-                            className="relative flex h-full flex-1 flex-col items-center justify-end"
-                          >
-                            {col.words > 0 && (
-                              <span className="mb-1 text-[9.5px] font-bold text-white/90 tabular-nums">
-                                {col.words}
-                              </span>
-                            )}
-                            <div
-                              className={`w-full max-w-[26px] rounded-t-md transition-all ${
-                                isMax
-                                  ? 'bg-[#FFF0E1] shadow-[0_0_12px_rgba(255,240,225,0.45)]'
-                                  : col.words > 0
-                                    ? 'bg-white/70'
-                                    : 'bg-white/15'
-                              }`}
-                              style={{ height: `${pct}%` }}
-                            />
-                            <span className="absolute -bottom-5 text-[11px] font-semibold text-white/85">
-                              {col.label}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Slide 3: Biểu đồ Cảm xúc đầy đủ 7 cột từ T2 đến CN */}
-              {currentSlide === 3 && (
-                <div className="absolute inset-0 flex flex-col justify-center bg-gradient-to-br from-[#FFF8EF] to-[#FFF0E1] px-7 py-9 text-[#285C3D]">
-                  <div className="pointer-events-none absolute -right-16 -top-16 h-[320px] w-[320px] rounded-full bg-radial from-[#E78A45]/12 to-transparent" />
-                  <div className="pointer-events-none absolute -bottom-16 -left-16 h-[300px] w-[300px] rounded-full border-[1.5px] border-[#A7683F]/15" />
-                  <div className="relative z-20">
-                    <p className="text-[14px] font-semibold uppercase tracking-wider text-[#A7683F]">
-                      Cảm xúc trung bình
-                    </p>
-                    <div className="my-2.5 flex items-baseline gap-2.5">
-                      <span className="text-[42px] font-extrabold tracking-tight text-[#1F5C43]">
-                        {recap.moodDescriptor.emoji} {recap.moodDescriptor.text}
-                      </span>
-                    </div>
-                    {recap.checkedInDaysCount > 0 && (
-                      <p className="text-[14px] font-bold text-[#A7683F] tabular-nums">
-                        Điểm trung bình: {formatComma(recap.avgMood)} / 10
-                      </p>
-                    )}
-
-                    {/* Biểu đồ cảm xúc ĐẦY ĐỦ 7 cột T2..CN */}
-                    <svg
-                      className="my-3 h-[122px] w-full overflow-visible"
-                      viewBox="0 0 320 122"
-                      fill="none"
-                    >
-                      <line
-                        x1="10"
-                        y1="20"
-                        x2="310"
-                        y2="20"
-                        stroke="rgba(40,92,61,0.14)"
-                        strokeDasharray="3 3"
-                      />
-                      <line
-                        x1="10"
-                        y1="54"
-                        x2="310"
-                        y2="54"
-                        stroke="rgba(40,92,61,0.14)"
-                        strokeDasharray="3 3"
-                      />
-                      <line
-                        x1="10"
-                        y1="88"
-                        x2="310"
-                        y2="88"
-                        stroke="rgba(40,92,61,0.14)"
-                        strokeDasharray="3 3"
-                      />
-
-                      {moodSvg.segments.map((d, sIdx) => (
-                        <path
-                          key={sIdx}
-                          d={d}
-                          stroke="#1F5C43"
-                          strokeWidth="3.2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      ))}
-
-                      {moodSvg.dots.map((dot) => (
-                        <g key={dot.idx}>
-                          <circle
-                            cx={dot.x}
-                            cy={dot.y}
-                            r={dot.isolated ? 6 : 4.8}
-                            fill={dot.isolated ? '#E78A45' : '#1F5C43'}
-                            stroke="#FFFCF7"
-                            strokeWidth="2"
-                          />
-                          <text
-                            x={dot.x}
-                            y={dot.y - 9}
-                            fill="#1F5C43"
-                            fontSize="9.5"
-                            fontWeight="700"
-                            textAnchor="middle"
-                          >
-                            {recap.columns[dot.idx].mood}
-                          </text>
-                        </g>
-                      ))}
-
-                      {/* Đầy đủ 7 cột T2, T3, T4, T5, T6, T7, CN */}
-                      {recap.columns.map((col, idx) => (
-                        <g key={col.label}>
-                          <text
-                            x={X_COORDS[idx]}
-                            y="105"
-                            fill={col.mood !== null ? '#285C3D' : '#AC9583'}
-                            fontSize="10.5"
-                            fontWeight="700"
-                            textAnchor="middle"
-                          >
-                            {col.label}
-                          </text>
-                          <text
-                            x={X_COORDS[idx]}
-                            y="117"
-                            fill="#AC9583"
-                            fontSize="8.5"
-                            fontWeight="500"
-                            textAnchor="middle"
-                          >
-                            {col.shortDate}
-                          </text>
-                        </g>
-                      ))}
-                    </svg>
-
-                    <p className="mt-2 text-[15.5px] leading-relaxed text-[#285C3D]/90">
-                      {recap.bestMoodCol
-                        ? `Ngày nhẹ lòng nhất của bạn là ${recap.bestMoodCol.fullWeekday} (${recap.bestMoodCol.mood}/10) 😊`
-                        : 'Hãy check-in cảm xúc để Mochi vẽ đường cong tâm trạng 7 ngày cho bạn nhé.'}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* Slide 4: Độ thay đổi mức căng thẳng thực tế (7 cột T2..CN) */}
-              {currentSlide === 4 && (
-                <div className="absolute inset-0 flex flex-col justify-center bg-gradient-to-br from-[#1C352A] to-[#0D1E17] px-7 py-9 text-white">
-                  <div className="pointer-events-none absolute -right-16 -top-16 h-[320px] w-[320px] rounded-full bg-radial from-white/15 to-transparent" />
-                  <div className="pointer-events-none absolute -bottom-16 -left-16 h-[300px] w-[300px] rounded-full border-[1.5px] border-white/10" />
-                  <div className="relative z-20">
-                    <p className="text-[14px] font-semibold uppercase tracking-wider text-white/85">
-                      Mức căng thẳng tuần này
-                    </p>
-                    <h2 className="mt-2 text-[26px] font-bold leading-tight">
-                      {recap.stressDelta === null
-                        ? recap.checkedInDaysCount > 0
-                          ? `Trung bình hiện tại: ${formatComma(recap.avgStress)}/10`
-                          : 'Chưa có dữ liệu căng thẳng tuần này'
-                        : recap.stressDelta < -0.1
-                          ? `Dịu xuống ${recap.stressComparisonBasis}`
-                          : recap.stressDelta > 0.1
-                            ? `Tăng nhẹ ${recap.stressComparisonBasis}`
-                            : `Giữ nhịp ổn định ${recap.stressComparisonBasis}`}
-                    </h2>
-
-                    <div className="my-2 text-[48px] font-extrabold text-[#E78A45] tabular-nums">
-                      {recap.stressDelta === null
-                        ? recap.checkedInDaysCount > 0
-                          ? `${formatComma(recap.avgStress)}/10`
-                          : '--'
-                        : recap.stressDelta < -0.1
-                          ? `↓ ${formatComma(Math.abs(recap.stressDelta))}`
-                          : recap.stressDelta > 0.1
-                            ? `↑ ${formatComma(recap.stressDelta)}`
-                            : '≈ 0,0'}
-                    </div>
-
-                    {/* Biểu đồ Stress ĐẦY ĐỦ 7 cột T2..CN */}
-                    <svg
-                      className="my-2 h-[116px] w-full overflow-visible"
-                      viewBox="0 0 320 116"
-                      fill="none"
-                    >
-                      <line
-                        x1="10"
-                        y1="20"
-                        x2="310"
-                        y2="20"
-                        stroke="rgba(255,255,255,0.12)"
-                        strokeDasharray="3 3"
-                      />
-                      <line
-                        x1="10"
-                        y1="54"
-                        x2="310"
-                        y2="54"
-                        stroke="rgba(255,255,255,0.12)"
-                        strokeDasharray="3 3"
-                      />
-                      <line
-                        x1="10"
-                        y1="88"
-                        x2="310"
-                        y2="88"
-                        stroke="rgba(255,255,255,0.12)"
-                        strokeDasharray="3 3"
-                      />
-
-                      {stressSvg.segments.map((d, sIdx) => (
-                        <path
-                          key={sIdx}
-                          d={d}
-                          stroke="#DDEBCF"
-                          strokeWidth="3"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      ))}
-
-                      {stressSvg.dots.map((dot) => (
-                        <g key={dot.idx}>
-                          <circle
-                            cx={dot.x}
-                            cy={dot.y}
-                            r={dot.isolated ? 5.5 : 4.5}
-                            fill={dot.isolated ? '#E78A45' : '#DDEBCF'}
-                            stroke="#1C352A"
-                            strokeWidth="2"
-                          />
-                          <text
-                            x={dot.x}
-                            y={dot.y - 8}
-                            fill="#FFF0E1"
-                            fontSize="9.5"
-                            fontWeight="700"
-                            textAnchor="middle"
-                          >
-                            {recap.columns[dot.idx].stress}
-                          </text>
-                        </g>
-                      ))}
-
-                      {recap.columns.map((col, idx) => (
-                        <text
-                          key={col.label}
-                          x={X_COORDS[idx]}
-                          y="108"
-                          fill={
-                            col.stress !== null
-                              ? 'rgba(255,255,255,0.85)'
-                              : 'rgba(255,255,255,0.35)'
-                          }
-                          fontSize="10.5"
-                          fontWeight="700"
-                          textAnchor="middle"
-                        >
-                          {col.label}
-                        </text>
-                      ))}
-                    </svg>
-
-                    <p className="mt-2 text-[13px] leading-relaxed text-white/75">
-                      Dựa trên {recap.checkedInDaysCount}/7 ngày có dữ liệu tự ghi nhận. Ngày bỏ trống không bị tính là 0.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* Slide 5: Biểu đồ Giấc ngủ ĐẦY ĐỦ 7 cột từ T2 đến CN */}
-              {currentSlide === 5 && (
-                <div className="absolute inset-0 flex flex-col justify-center bg-gradient-to-br from-[#FAF7EE] to-[#E7F1DF] px-7 py-9 text-[#285C3D]">
-                  <div className="pointer-events-none absolute -right-16 -top-16 h-[320px] w-[320px] rounded-full bg-radial from-[#1F5C43]/12 to-transparent" />
-                  <div className="pointer-events-none absolute -bottom-16 -left-16 h-[300px] w-[300px] rounded-full border-[1.5px] border-[#1F5C43]/15" />
-                  <div className="relative z-20">
-                    <p className="text-[14px] font-semibold uppercase tracking-wider text-[#285C3D]/85">
-                      Giấc ngủ &amp; Phục hồi
-                    </p>
-                    <div className="my-2.5 flex items-baseline gap-2">
-                      <span className="text-[76px] font-extrabold leading-none tracking-tight text-[#1F5C43] tabular-nums">
-                        {recap.checkedInDaysCount > 0 ? formatComma(recap.avgSleep) : '--'}
-                      </span>
-                      <span className="text-[20px] font-semibold text-[#285C3D]/80">giờ / đêm</span>
-                    </div>
-                    <p className="text-[14.5px] font-medium text-[#756455]">
-                      {recap.checkedInDaysCount > 0
-                        ? `${recap.goodSleepNights}/${recap.checkedInDaysCount} đêm ghi nhận đạt ngưỡng ngủ sâu ≥ 7 giờ.`
-                        : 'Ghi nhận thời lượng ngủ mỗi sáng để theo dõi chu kỳ phục hồi của cơ thể.'}
-                    </p>
-
-                    {/* Biểu đồ cột Giấc ngủ ĐẦY ĐỦ 7 cột T2..CN */}
-                    <div className="relative mt-6 flex h-[126px] items-end justify-between gap-2 border-b border-[#1F5C43]/20 pb-7">
-                      {recap.columns.map((col) => {
-                        const sleep = col.sleepHours;
-                        const hasSleep = sleep !== null;
-                        const isGood = (sleep || 0) >= 7;
-                        const heightPct = hasSleep
-                          ? Math.max(16, Math.min(100, ((sleep || 0) / 10) * 100))
-                          : 8;
-
-                        return (
-                          <div
-                            key={col.label}
-                            className="relative flex h-full flex-1 flex-col items-center justify-end"
-                          >
-                            {hasSleep && (
-                              <span className="mb-1 text-[9.5px] font-bold text-[#1F5C43] tabular-nums">
-                                {formatComma(sleep!)}h
-                              </span>
-                            )}
-                            <div
-                              className={`w-full max-w-[28px] rounded-t-lg transition-all ${
-                                !hasSleep
-                                  ? 'border border-dashed border-[#AC9583]/60 bg-[#AC9583]/15'
-                                  : isGood
-                                    ? 'bg-[#1F5C43] shadow-xs'
-                                    : 'bg-[#E78A45]'
-                              }`}
-                              style={{ height: `${heightPct}%` }}
-                            />
-                            <span
-                              className={`absolute -bottom-5 text-[11px] font-bold ${
-                                hasSleep ? 'text-[#285C3D]' : 'text-[#AC9583]'
-                              }`}
-                            >
-                              {col.label}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Slide 6: Số phút thực hành tự chăm sóc thực tế */}
-              {currentSlide === 6 && (
-                <div className="absolute inset-0 flex flex-col justify-center bg-gradient-to-br from-[#1F5C43] to-[#2E7354] px-7 py-9 text-white">
-                  <div className="pointer-events-none absolute -right-16 -top-16 h-[320px] w-[320px] rounded-full bg-radial from-white/20 to-transparent" />
-                  <div className="pointer-events-none absolute -bottom-16 -left-16 h-[300px] w-[300px] rounded-full border-[1.5px] border-white/15" />
-                  <div className="relative z-20">
-                    <p className="text-[14px] font-semibold uppercase tracking-wider text-white/85">
-                      Điều giúp bạn dịu lại
-                    </p>
-                    <h2 className="mt-2 text-[28px] font-bold">Thực hành Tự chăm sóc</h2>
-                    <div className="my-3 flex items-baseline gap-2.5">
-                      <span className="text-[92px] font-extrabold leading-none tracking-[-0.04em] tabular-nums">
-                        {recap.practiceMinutes}
-                      </span>
-                      <span className="text-[22px] font-semibold text-white/85">phút lắng lại</span>
-                    </div>
-                    <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-1 text-[13px] font-semibold text-white/95 mb-3">
-                      <span className="material-symbols-outlined text-[16px]">spa</span>
-                      <span>Hoàn thành {recap.practiceCount} bài tập chăm sóc</span>
-                    </div>
-                    <p className="text-[16.5px] leading-relaxed text-white/90">
-                      {recap.practiceCount > 0
-                        ? `Bạn đã chủ động dành ${recap.practiceMinutes} phút cho hơi thở và các bài tập dịu tâm trí. Một khoảng nghỉ nhỏ cũng là món quà quý cho chính mình.`
-                        : 'Tuần tới, chỉ cần dành 1–2 phút hít thở chậm cùng Mochi mỗi khi thấy căng thẳng là đã đủ ấm áp rồi.'}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* Slide 7: Cảm ơn & Nút Sao chép / Chia sẻ tóm tắt thật */}
-              {currentSlide === 7 && (
-                <div className="absolute inset-0 flex flex-col justify-center bg-gradient-to-br from-[#1F5C43] to-[#123728] px-7 py-9 text-white">
-                  <div className="pointer-events-none absolute -right-16 -top-16 h-[320px] w-[320px] rounded-full bg-radial from-white/20 to-transparent" />
-                  <div className="pointer-events-none absolute -bottom-16 -left-16 h-[300px] w-[300px] rounded-full border-[1.5px] border-white/15" />
-                  <div className="relative z-30">
-                    <p className="text-[14px] font-semibold uppercase tracking-wider text-white/85">
-                      ✦ Khép lại tuần {recap.dateRangeLabel}
-                    </p>
-                    <h2 className="mt-2 text-[32px] font-extrabold leading-tight">
-                      Cảm ơn bạn đã dành thời gian cho mình
-                    </h2>
-                    <p className="mt-2.5 text-[16px] leading-relaxed text-white/90">
-                      Tuần sau, chỉ cần quay lại một chút theo nhịp riêng của bạn là đủ.
-                    </p>
-
-                    {shareNotice && (
-                      <div
-                        role="status"
-                        aria-live="polite"
-                        className="mt-4 rounded-2xl bg-[#FFF8EF] border border-[#E78A45]/40 px-4 py-3 text-[13px] font-bold text-[#1F5C43] shadow-lg flex items-center gap-2"
-                      >
-                        <span className="material-symbols-outlined text-[19px] text-[#1F5C43]">
-                          check_circle
-                        </span>
-                        <span>{shareNotice}</span>
+                  <div className="recap-days recap-fade-up recap-delay-2" aria-label="Những ngày có check-in hoặc nhật ký">
+                    {recap.columns.map(col => (
+                      <div key={col.dateKey} className={`recap-day ${col.hasActivity ? 'recap-day-solid' : 'recap-day-dashed'}`}
+                        title={`${col.fullWeekday}, ${col.shortDate}: ${col.hasActivity ? 'đã ghé lại' : 'chưa ghi nhận'}`}>
+                        {col.label}
                       </div>
-                    )}
-
-                    <div className="mt-6 flex flex-col gap-2.5">
-                      <button
-                        onClick={() => triggerShareOrCopy(false)}
-                        className="w-full rounded-full bg-[#FFFCF7] py-3.5 px-4 text-center text-[15px] font-bold text-[#1F5C43] shadow-lg transition hover:bg-[#FFF8EF] active:scale-98 inline-flex items-center justify-center gap-2"
-                        type="button"
-                      >
-                        <span className="material-symbols-outlined text-[19px]">ios_share</span>
-                        <span>Sao chép / Chia sẻ tóm tắt</span>
-                      </button>
-
-                      <button
-                        onClick={() => setShowShareModal(true)}
-                        className="w-full rounded-full border-[1.5px] border-white/85 bg-white/10 py-3 text-center text-[14px] font-semibold text-white transition hover:bg-white/18 active:scale-98"
-                        type="button"
-                      >
-                        Tùy chọn nội dung chia sẻ
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          onClose();
-                          onNavigateStats();
-                        }}
-                        className="w-full rounded-full border-[1.5px] border-white/75 bg-transparent py-3 text-center text-[14px] font-semibold text-white transition hover:bg-white/10 active:scale-98"
-                        type="button"
-                      >
-                        Xem biểu đồ tiến triển
-                      </button>
-
-                      <button
-                        onClick={onClose}
-                        className="w-full py-2 text-center text-[13.5px] font-medium text-white/80 hover:text-white transition"
-                        type="button"
-                      >
-                        Đóng
-                      </button>
-                    </div>
+                    ))}
                   </div>
-                </div>
+                  <p className="recap-body recap-fade-up recap-delay-3">
+                    {recap.activeDaysCount > 0 ? 'Mỗi lần quay lại đều giúp hành trình của bạn rõ hơn.' : 'Một lần check-in hay vài dòng nhật ký sẽ bắt đầu hành trình của bạn.'}
+                  </p>
+                </RecapSlide>
+              )}
+
+              {currentSlide === 2 && (
+                <RecapSlide theme="journal">
+                  <p className="recap-kicker recap-fade-up recap-delay-0">Nhật ký</p>
+                  <div className="recap-number-row recap-pop recap-delay-1">
+                    <span className="recap-number">{recap.journalCount}</span>
+                    <span className="recap-unit">lần viết</span>
+                  </div>
+                  <p className="recap-body recap-fade-up recap-delay-2">
+                    {recap.totalWords > 0
+                      ? `Khoảng ${recap.totalWords.toLocaleString('vi-VN')} từ bạn đã gửi gắm. ${recap.maxWordCol.fullWeekday} là ngày bạn viết nhiều nhất.`
+                      : 'Tuần này chưa có trang viết mới. Một vài dòng nhỏ cũng là cách dành thời gian cho mình.'}
+                  </p>
+                  <div className="recap-bars recap-fade-up recap-delay-3" role="img"
+                    aria-label={`Số từ đã viết theo ngày. ${recap.columns.map(col => `${col.label} ${col.shortDate}: ${col.words} từ`).join('; ')}`}>
+                    {recap.columns.map((col, index) => (
+                      <div key={col.dateKey} className="recap-bar-column">
+                        <div className={`recap-bar recap-grow ${col.words > 0 && col.words === recap.maxWordsVal ? 'recap-bar-highlight' : ''}`}
+                          style={{ height: `${col.words / recap.maxWordsVal * 100}%`, animationDelay: `${index * 70}ms` }} />
+                        <span className="recap-bar-label">{col.label}</span>
+                      </div>
+                    ))}
+                  </div>
+                </RecapSlide>
+              )}
+
+              {currentSlide === 3 && (
+                <RecapSlide theme="mood">
+                  <p className="recap-kicker recap-fade-up recap-delay-0">Mood trung bình</p>
+                  <h2 className="recap-mood recap-pop recap-delay-1">
+                    <span aria-hidden="true">{recap.moodDescriptor.emoji}</span> {recap.moodDescriptor.text}
+                  </h2>
+                  <RecapLineChart chart={moodSvg} columns={recap.columns} metric="mood" />
+                  <p className="recap-body recap-fade-up recap-delay-3">
+                    {recap.bestMoodCol
+                      ? `Ngày nhẹ lòng nhất của bạn là ${recap.bestMoodCol.fullWeekday} 😊`
+                      : 'Ghi lại tâm trạng để nhìn thấy nhịp cảm xúc của bạn qua từng ngày nhé.'}
+                  </p>
+                </RecapSlide>
+              )}
+
+              {currentSlide === 4 && (
+                <RecapSlide theme="stress">
+                  <p className="recap-kicker recap-fade-up recap-delay-0">Stress tuần này</p>
+                  <h2 className="recap-title recap-fade-up recap-delay-1">
+                    {recap.stressDelta === null
+                      ? recap.stressDaysCount > 0 ? 'Nhịp căng thẳng của bạn' : 'Chưa có ghi nhận tuần này'
+                      : Math.abs(recap.stressDelta) < 0.1
+                        ? `Gần như không đổi so với ${recap.stressComparisonBasis}`
+                        : `${recap.stressDelta < 0 ? 'Thấp' : 'Cao'} hơn ${recap.stressComparisonBasis}${Math.abs(recap.stressDelta) < 1 ? ' một chút' : ''}`}
+                  </h2>
+                  <div className="recap-stress-value recap-pop recap-delay-2">
+                    {recap.stressDelta === null
+                      ? recap.stressDaysCount > 0 ? `${formatComma(recap.avgStress)}/10` : '—'
+                      : `${recap.stressDelta < 0 ? '↓' : recap.stressDelta > 0 ? '↑' : '≈'} ${formatComma(Math.abs(recap.stressDelta))}`}
+                  </div>
+                  <RecapLineChart chart={stressSvg} columns={recap.columns} metric="stress" />
+                  <p className="recap-note recap-fade-up recap-delay-4">
+                    Dựa trên {recap.stressDaysCount}/7 ngày có dữ liệu. Đây là số bạn tự báo cáo, không phải chẩn đoán.
+                  </p>
+                </RecapSlide>
+              )}
+
+              {currentSlide === 5 && (
+                <RecapSlide theme="practice">
+                  <p className="recap-kicker recap-fade-up recap-delay-0">Điều giúp bạn dịu lại</p>
+                  <h2 className="recap-title recap-fade-up recap-delay-1">{recap.practiceTitle}</h2>
+                  <div className="recap-number-row recap-pop recap-delay-2">
+                    <span className="recap-number">{recap.practiceCount}</span>
+                    <span className="recap-unit">bài tập hôm nay</span>
+                  </div>
+                  <p className="recap-body recap-fade-up recap-delay-3">
+                    {recap.practiceCount > 0
+                      ? 'Bạn đã dành một khoảng nghỉ cho mình hôm nay. Một chút chăm sóc cũng là điều đáng trân trọng.'
+                      : 'Một phút thở chậm, một điều biết ơn. Bắt đầu từ điều nhỏ vừa sức bạn nhé.'}
+                  </p>
+                </RecapSlide>
+              )}
+
+              {currentSlide === 6 && (
+                <RecapSlide theme="moments">
+                  <p className="recap-kicker recap-fade-up recap-delay-0">Khoảnh khắc bạn giữ lại</p>
+                  {recap.moments.length > 0 ? (
+                    <>
+                      <div className="recap-moments recap-fade-up recap-delay-1">
+                        {recap.moments.map((entry, index) => (
+                          <article key={entry.id} className="recap-moment">
+                            {entry.imageUrl ? <img src={entry.imageUrl} alt="" className="recap-moment-image" />
+                              : <span className="recap-moment-icon" aria-hidden="true">{['🌿', '☀️', '📖'][index]}</span>}
+                            <span className="recap-moment-title">{entry.title.trim() || 'Một trang viết nhỏ'}</span>
+                          </article>
+                        ))}
+                      </div>
+                      <p className="recap-body recap-moments-caption recap-fade-up recap-delay-2">
+                        {recap.hasFavoriteMoments
+                          ? `${recap.moments.length === 3 ? 'Ba' : recap.moments.length === 2 ? 'Hai' : 'Một'} khoảnh khắc bạn yêu thích ♥ trong tuần.`
+                          : `${recap.moments.length === 3 ? 'Ba' : recap.moments.length === 2 ? 'Hai' : 'Một'} khoảnh khắc từ nhật ký của bạn trong tuần.`}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <h2 className="recap-title recap-fade-up recap-delay-1">Chỗ cho những điều nhỏ</h2>
+                      <p className="recap-body recap-fade-up recap-delay-2">Một trang nhật ký, một bức ảnh. Khi bạn lưu lại, những khoảnh khắc ấy sẽ xuất hiện ở đây.</p>
+                    </>
+                  )}
+                </RecapSlide>
+              )}
+
+              {currentSlide === 7 && (
+                <RecapSlide theme="intro">
+                  <p className="recap-kicker recap-fade-up recap-delay-0">✦</p>
+                  <h2 className="recap-hero recap-fade-up recap-delay-1">Cảm ơn bạn đã dành thời gian cho mình</h2>
+                  <p className="recap-body recap-fade-up recap-delay-2">Tuần sau, chỉ cần quay lại một chút là đủ.</p>
+                  {shareNotice && <p role="status" className="recap-share-notice">{shareNotice}</p>}
+                  <div className="recap-actions recap-fade-up recap-delay-3">
+                    <LoadingButton loading={shareAction.busy} onClick={() => triggerShareOrCopy(false)} className="recap-button recap-button-filled" type="button">
+                      <span className="material-symbols-outlined text-[19px]" aria-hidden="true">ios_share</span>
+                      Sao chép / Chia sẻ tóm tắt
+                    </LoadingButton>
+                    <button onClick={() => setShowShareModal(true)} className="recap-button recap-button-outline" type="button">Tùy chọn nội dung chia sẻ</button>
+                    <button onClick={() => { onClose(); onNavigateStats(); }} className="recap-button recap-button-outline" type="button">Xem biểu đồ tiến triển</button>
+                    <button onClick={onClose} className="recap-button recap-button-text" type="button">Đóng</button>
+                  </div>
+                </RecapSlide>
               )}
             </>
           )}
 
-          {/* RECAP RÚT GỌN KHI CHƯA CÓ DỮ LIỆU */}
           {effectiveShort && (
-            <>
-              {currentSlide === 0 && (
-                <div className="absolute inset-0 flex flex-col justify-center bg-gradient-to-br from-[#1F5C43] to-[#123728] px-7 py-9 text-white">
-                  <div className="pointer-events-none absolute -right-16 -top-16 h-[320px] w-[320px] rounded-full bg-radial from-white/20 to-transparent" />
-                  <div className="pointer-events-none absolute -bottom-16 -left-16 h-[300px] w-[300px] rounded-full border-[1.5px] border-white/15" />
-                  <div className="relative z-20">
-                    <MochiHappyCompanion className="w-24 h-24 mb-2" />
-                    <p className="text-[14px] font-semibold uppercase tracking-wider text-white/85">
-                      ✦ MindCare · {recap.dateRangeLabel}
-                    </p>
-                    <h2 className="mt-2 text-[36px] font-extrabold leading-tight">
-                      Hành trình tuần mới bắt đầu
-                    </h2>
-                    <p className="mt-3 text-[16.5px] text-white/90">
-                      Hiện có {recap.activeDaysCount}/7 ngày ghi nhận dữ liệu trong tuần này.
-                    </p>
-
-                    <div className="my-6 flex justify-between gap-1.5">
-                      {recap.columns.map((col) => (
-                        <div
-                          key={col.label}
-                          className={`flex h-[38px] w-[38px] items-center justify-center rounded-full text-[12.5px] font-bold ${
-                            col.hasActivity
-                              ? 'bg-[#FFFCF7] text-[#1F5C43] shadow-sm'
-                              : 'border-[1.5px] border-dashed border-white/40 text-white/65'
-                          }`}
-                        >
-                          {col.label}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+            currentSlide === 0 ? (
+              <RecapSlide theme="intro">
+                <p className="recap-kicker recap-fade-up recap-delay-0">✦ MindCare · Nhìn lại</p>
+                <h1 className="recap-hero recap-fade-up recap-delay-1">Tuần này mới bắt đầu</h1>
+                <p className="recap-body recap-fade-up recap-delay-2">Hiện có {recap.activeDaysCount} ngày có dữ liệu.</p>
+                <div className="recap-days recap-fade-up recap-delay-3">
+                  {recap.columns.map(col => <div key={col.dateKey} className={`recap-day ${col.hasActivity ? 'recap-day-solid' : 'recap-day-dashed'}`} title={col.shortDate}>{col.label}</div>)}
                 </div>
-              )}
-
-              {currentSlide === 1 && (
-                <div className="absolute inset-0 flex flex-col justify-center bg-gradient-to-br from-[#FAF7EE] to-[#DDEBCF] px-7 py-9 text-[#285C3D]">
-                  <div className="pointer-events-none absolute -right-16 -top-16 h-[320px] w-[320px] rounded-full bg-radial from-[#1F5C43]/10 to-transparent" />
-                  <div className="pointer-events-none absolute -bottom-16 -left-16 h-[300px] w-[300px] rounded-full border-[1.5px] border-[#1F5C43]/15" />
-                  <div className="relative z-30">
-                    <p className="text-[14px] font-semibold uppercase tracking-wider text-[#285C3D]/85">
-                      Từng nhịp nhỏ
-                    </p>
-                    <h2 className="mt-2 text-[32px] font-extrabold leading-tight">
-                      Bắt đầu từ một phút lắng nghe
-                    </h2>
-                    <p className="mt-3 text-[16px] leading-relaxed text-[#285C3D]/90">
-                      Khi bạn ghi lại Check-in hoặc vài dòng Nhật ký, Mochi sẽ tự động kết nối thành Story nhìn lại 7 ngày cho riêng bạn.
-                    </p>
-
-                    <div className="mt-7 flex flex-col gap-2.5">
-                      <button
-                        onClick={() => {
-                          onClose();
-                          onOpenCheckIn();
-                        }}
-                        className="w-full rounded-full bg-[#1F5C43] py-3.5 text-center text-[15px] font-bold text-white shadow-md transition active:scale-98"
-                        type="button"
-                      >
-                        Check-in hôm nay
-                      </button>
-                      <button
-                        onClick={() => {
-                          onClose();
-                          onOpenJournal();
-                        }}
-                        className="w-full rounded-full border-[1.5px] border-[#1F5C43] bg-transparent py-3.5 text-center text-[15px] font-semibold text-[#1F5C43] transition active:scale-98"
-                        type="button"
-                      >
-                        Viết nhật ký
-                      </button>
-                      <button
-                        onClick={() => {
-                          setForceFullSlides(true);
-                          setCurrentSlide(0);
-                          setProgress(0);
-                        }}
-                        className="w-full py-2 text-center text-[13px] font-semibold text-[#1F5C43]/80 hover:underline"
-                        type="button"
-                      >
-                        Xem đầy đủ 8 thẻ tổng kết tuần →
-                      </button>
-                    </div>
-                  </div>
+              </RecapSlide>
+            ) : (
+              <RecapSlide theme="visits">
+                <p className="recap-kicker recap-fade-up recap-delay-0">Từng nhịp nhỏ</p>
+                <h2 className="recap-hero recap-fade-up recap-delay-1">Bắt đầu từ một phút lắng nghe</h2>
+                <p className="recap-body recap-fade-up recap-delay-2">Một lần check-in hoặc vài dòng nhật ký sẽ giúp bạn nhìn lại tuần của riêng mình.</p>
+                <div className="recap-actions recap-fade-up recap-delay-3">
+                  <button onClick={() => { onClose(); onOpenCheckIn(); }} className="recap-button recap-button-filled" type="button">Check-in hôm nay</button>
+                  <button onClick={() => { onClose(); onOpenJournal(); }} className="recap-button recap-button-outline" type="button">Viết nhật ký</button>
+                  <button onClick={() => { setForceFullSlides(true); setCurrentSlide(0); setProgress(0); }} className="recap-button recap-button-text" type="button">Xem đầy đủ 8 thẻ tổng kết tuần →</button>
                 </div>
-              )}
-            </>
+              </RecapSlide>
+            )
           )}
         </div>
       </div>
@@ -1273,8 +853,8 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
 
       {/* Selective Sharing Modal */}
       {showShareModal && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-[372px] rounded-[24px] bg-[#FFFCF7] p-5 text-[#285C3D] shadow-2xl border border-[#E7E8DE]">
+        <div className="ui-overlay fixed inset-0 z-[110] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+          <div className="ui-dialog w-full max-w-[372px] rounded-[24px] bg-[#FFFCF7] p-5 text-[#285C3D] shadow-2xl border border-[#E7E8DE]">
             <h3 className="text-[18px] font-bold text-[#1F5C43]">Chia sẻ có chọn lọc</h3>
             <p className="mt-1 text-[12.5px] text-[#756455]">
               Chọn những mục bạn muốn đưa vào bản tóm tắt hành trình tuần:
@@ -1309,8 +889,7 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
                   className="accent-[#1F5C43] h-4 w-4"
                 />
                 <span>
-                  Mood TB ({formatComma(recap.avgMood)}/10) &amp; Giấc ngủ (
-                  {formatComma(recap.avgSleep)}h)
+                  Tâm trạng, stress &amp; giấc ngủ đã ghi nhận
                 </span>
               </label>
               <label className="flex items-center gap-2.5 cursor-pointer">
@@ -1320,7 +899,7 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
                   onChange={(e) => setShareIncludePractice(e.target.checked)}
                   className="accent-[#1F5C43] h-4 w-4"
                 />
-                <span>Thực hành tự chăm sóc ({recap.practiceMinutes} phút)</span>
+                <span>Tự chăm sóc hôm nay ({recap.practiceCount} bài tập)</span>
               </label>
             </div>
 
@@ -1336,13 +915,13 @@ export const WeeklyRecapOverlay: React.FC<WeeklyRecapOverlayProps> = ({
               >
                 Đóng
               </button>
-              <button
+              <LoadingButton loading={shareAction.busy}
                 onClick={() => triggerShareOrCopy(true)}
                 className="flex-1 rounded-full bg-[#1F5C43] py-2.5 text-[13px] font-bold text-white shadow-xs hover:brightness-105"
                 type="button"
               >
                 Sao chép / Chia sẻ
-              </button>
+              </LoadingButton>
             </div>
           </div>
         </div>

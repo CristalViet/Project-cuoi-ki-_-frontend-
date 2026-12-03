@@ -22,6 +22,6 @@
     }
   ],
   "rewrites": [
-    { "source": "/((?!assets/|icons/|sw\\.js|workbox-.*\\.js|registerSW\\.js|manifest\\.webmanifest).*)", "destination": "/index.html" }
+    { "source": "/((?!api/|assets/|icons/|sw\\.js|workbox-.*\\.js|registerSW\\.js|manifest\\.webmanifest).*)", "destination": "/index.html" }
   ]
 }

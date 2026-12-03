@@ -35,6 +35,7 @@ export interface AdaptiveScreeningPrompt {
 }
 
 export interface RiskSnapshot {
+  available?: boolean;
   rInst: number;
   rEff: number;
   currentTier: RiskTier;
@@ -53,6 +54,7 @@ export interface RiskSnapshot {
 }
 
 export interface CheckIn {
+  missingFields?: ('mood' | 'stress' | 'sleepHours')[];
   id: string;
   date: string;
   dayLabel: string;
@@ -62,7 +64,7 @@ export interface CheckIn {
   stress: number; // 0-10
   stressLabel: string;
   sleepHours: number;
-  sleepQuality: 'restless' | 'good' | 'refreshed';
+  sleepQuality: 'restless' | 'good' | 'refreshed' | '';
   emotions: string[];
   note: string;
   allowAiPersonalize: boolean;
@@ -70,6 +72,11 @@ export interface CheckIn {
 }
 
 export interface JournalEntry {
+  checkinDate?: string;
+  checkinId?: string;
+  emotions?: string[];
+  analysisStatus?: string;
+  aiEstimateModel?: string;
   id: string;
   date: string;
   dayLabel: string;
@@ -77,7 +84,7 @@ export interface JournalEntry {
   title: string;
   content: string;
   tag: string;
-  moodScore: number;
+  moodScore: number | null;
   aiEstimateLabel: string;
   aiEstimateScore: number;
   aiBarWidth: number;
@@ -88,6 +95,9 @@ export interface JournalEntry {
 }
 
 export interface TrustedContact {
+  contactType?: 'phone' | 'email';
+  verificationStatus?: string;
+  alertSharingEnabled?: boolean;
   id: string;
   name: string;
   relationship: string;
@@ -119,7 +129,33 @@ export interface ChatInsightData {
   referenceSnippet: string;
 }
 
+export interface ChatCheckinProposal {
+  checkin_date: string;
+  stress_level?: number;
+  mood_level?: number;
+  anxiety_level?: number;
+  energy_level?: number;
+  sleep_hours?: number;
+}
+export interface ChatFeedback {
+  helpful?: boolean | null;
+  recommendation_status?: 'saved' | 'tried' | 'skipped' | 'none';
+}
+export interface ChatSessionInfo {
+  id: string;
+  title: string;
+  followup_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
 export interface ChatMessage {
+  replyToMessageId?: string | null;
+  clientMessageId?: string;
+  delivery?: 'sending' | 'reconciling' | 'failed' | 'sent';
+  proposal?: ChatCheckinProposal;
+  proposalStatus?: 'pending' | 'confirmed' | 'rejected';
+  feedback?: ChatFeedback;
+  status?: string;
   id: string;
   sender: 'user' | 'assistant';
   text: string;
@@ -144,6 +180,8 @@ export interface ExerciseItem {
 }
 
 export interface ConsentProfile {
+  allowAiChat?: boolean;
+  allowChatContext?: boolean;
   allowAiCheckinPersonalize: boolean;
   allowAiJournalContext: boolean;
   allowAutoCrisisSos: boolean;
@@ -170,6 +208,7 @@ export interface ScreeningSubmitResult {
 }
 
 export interface SafetyPlanData {
+  personalNotes?: string;
   warningSigns: string[];
   internalCoping: string[];
   safePlacesAndDistractions: string[];

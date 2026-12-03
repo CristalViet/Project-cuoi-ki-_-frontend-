@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useChat } from './hooks/useChat';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   MainTab,
   SubScreen,
@@ -6,25 +7,19 @@ import {
   JournalEntry,
   TrustedContact,
   DailyHabit,
-  ChatMessage,
   RiskSnapshot,
   ConsentProfile,
   AdaptiveScreeningPrompt,
   HealthStatusDTO,
 } from './types';
 import {
-  INITIAL_CHECKINS,
-  INITIAL_JOURNAL_ENTRIES,
-  INITIAL_CONTACTS,
-  INITIAL_HABITS,
-  INITIAL_CHAT_MESSAGES,
-} from './data/mockData';
-import {
-  apiClient,
-  DEFAULT_CONSENT_PROFILE,
-  DEFAULT_RISK_SNAPSHOT,
-  streamMochiChat,
+  apiClient, DEFAULT_CONSENT_PROFILE, DEFAULT_RISK_SNAPSHOT,
+  AUTH_EXPIRED_EVENT, ApiError, AuthSession, clearSession, errorMessage, getSession, SessionUser, type InputReview,
 } from './services/apiClient';
+import { ToastProvider, useToast } from './components/ToastProvider';
+import { LoadingButton } from './components/LoadingButton';
+import { useAsyncAction } from './hooks/useAsyncAction';
+import { AuthScreen, ContactInvitationScreen } from './components/AuthScreen';
 import { TopStatusBar } from './components/TopStatusBar';
 import { BottomNavigation } from './components/BottomNavigation';
 import { HomeScreen } from './components/HomeScreen';
@@ -33,21 +28,19 @@ import { JournalEditorScreen } from './components/JournalEditorScreen';
 import { MindCareAIScreen } from './components/MindCareAIScreen';
 import { StatsScreen } from './components/StatsScreen';
 import { CheckInModal } from './components/CheckInModal';
+import { InputReviewModal } from './components/InputReviewModal';
 import { BreathingExerciseScreen } from './components/BreathingExerciseScreen';
 import { SelfCareScreen } from './components/SelfCareScreen';
 import { TrustedContactsScreen } from './components/TrustedContactsScreen';
 import { AddContactScreen } from './components/AddContactScreen';
 import { SettingsScreen } from './components/SettingsScreen';
 import { OnboardingScreen } from './components/OnboardingScreen';
-import { ScreenSwitcherDrawer } from './components/ScreenSwitcherDrawer';
+import { SharingFlowScreen } from './components/SharingFlowScreen';
 import { StreakDetailsScreen } from './components/StreakDetailsScreen';
 import { ExerciseDetailScreen } from './components/ExerciseDetailScreen';
 import { WellnessExerciseId } from './data/wellnessExercises';
 import { localDateKey, getJournalStats } from './utils/journalStats';
-import {
-  SharingEntryRoute,
-  SharingFlowScreen,
-} from './components/SharingFlowScreen';
+import type { SharingEntryRoute } from './components/SharingFlowScreen';
 import { JournalGalleryScreen } from './components/JournalGalleryScreen';
 import { JournalPhotoDetailScreen } from './components/JournalPhotoDetailScreen';
 import { GalleryJournalEntryScreen } from './components/GalleryJournalEntryScreen';
@@ -57,104 +50,72 @@ import { PwaUpdatePrompt } from './components/PwaUpdatePrompt';
 import { CrisisSafeModeDrawer } from './components/CrisisSafeModeDrawer';
 import { CounselorTriageDrawer } from './components/CounselorTriageDrawer';
 
-const VIET_WEEKDAYS = [
-  'Chủ nhật',
-  'Thứ hai',
-  'Thứ ba',
-  'Thứ tư',
-  'Thứ năm',
-  'Thứ sáu',
-  'Thứ bảy',
-];
-
-function formatRealVietnameseDate(now: Date): { date: string; dayLabel: string; time: string } {
-  const dayLabel = VIET_WEEKDAYS[now.getDay()];
-  const dd = String(now.getDate()).padStart(2, '0');
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const yyyy = now.getFullYear();
-  const hh = String(now.getHours()).padStart(2, '0');
-  const min = String(now.getMinutes()).padStart(2, '0');
-  return {
-    date: `${dayLabel}, ${dd}/${mm}/${yyyy}`,
-    dayLabel,
-    time: `${hh}:${min}`,
-  };
+export default function App() {
+  return <ToastProvider><AuthenticatedApp /></ToastProvider>;
 }
 
-export default function App() {
+function AuthenticatedApp() {
+  const [session, setSession] = useState<AuthSession | null>(getSession);
+  useEffect(() => {
+    const expired = () => { clearSession(); setSession(null); };
+    window.addEventListener(AUTH_EXPIRED_EVENT, expired);
+    const timer = session ? window.setTimeout(expired, Math.max(0, session.expiresAt - Date.now())) : undefined;
+    return () => { window.removeEventListener(AUTH_EXPIRED_EVENT, expired); window.clearTimeout(timer); };
+  }, [session]);
+  if (window.location.pathname === '/contact-invitation') return <ContactInvitationScreen />;
+  if (!session) return <AuthScreen onAuthenticated={setSession} />;
+  return <MindCareApp key={session.user.id} user={session.user} onSignedOut={() => { clearSession(); setSession(null); }} />;
+}
+
+function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: () => void }) {
   const [activeTab, setActiveTab] = useState<MainTab>('home');
   const [subScreen, setSubScreen] = useState<SubScreen>(null);
 
-  // Core Persistent States
-  const [checkIns, setCheckIns] = useState<CheckIn[]>(() => {
-    const saved = localStorage.getItem('mindcare_checkins');
-    return saved ? JSON.parse(saved) : INITIAL_CHECKINS;
-  });
-
-  const [journals, setJournals] = useState<JournalEntry[]>(() => {
-    try {
-      const saved = localStorage.getItem('mindcare_journals');
-      return saved !== null ? JSON.parse(saved) : INITIAL_JOURNAL_ENTRIES;
-    } catch {
-      return INITIAL_JOURNAL_ENTRIES;
-    }
-  });
-
-  const [contacts, setContacts] = useState<TrustedContact[]>(() => {
-    try {
-      const saved = localStorage.getItem('mindcare_contacts');
-      return saved !== null ? JSON.parse(saved) : INITIAL_CONTACTS;
-    } catch {
-      return INITIAL_CONTACTS;
-    }
-  });
-
-  const [habits, setHabits] = useState<DailyHabit[]>(() => {
-    const saved = localStorage.getItem('mindcare_habits');
-    return saved ? JSON.parse(saved) : INITIAL_HABITS;
-  });
-
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => {
-    const saved = localStorage.getItem('mindcare_chat');
-    return saved ? JSON.parse(saved) : INITIAL_CHAT_MESSAGES;
-  });
-
-  // Phase 4 Risk Engine & Safety States
-  const [riskSnapshot, setRiskSnapshot] = useState<RiskSnapshot>(() => {
-    try {
-      const saved = localStorage.getItem('mindcare_risk_snapshot_v2');
-      return saved ? JSON.parse(saved) : DEFAULT_RISK_SNAPSHOT;
-    } catch {
-      return DEFAULT_RISK_SNAPSHOT;
-    }
-  });
-
-  const [consentProfile, setConsentProfile] = useState<ConsentProfile>(() => {
-    try {
-      const saved = localStorage.getItem('mindcare_consent_profile_v2');
-      return saved ? JSON.parse(saved) : DEFAULT_CONSENT_PROFILE;
-    } catch {
-      return DEFAULT_CONSENT_PROFILE;
-    }
-  });
-
+  const [checkIns, setCheckIns] = useState<CheckIn[]>([]);
+  const [journals, setJournals] = useState<JournalEntry[]>([]);
+  const [contacts, setContacts] = useState<TrustedContact[]>([]);
+  const [habits, setHabits] = useState<DailyHabit[]>([]);
+  const [riskSnapshot, setRiskSnapshot] = useState<RiskSnapshot>(DEFAULT_RISK_SNAPSHOT);
+  const [consentProfile, setConsentProfile] = useState<ConsentProfile>(DEFAULT_CONSENT_PROFILE);
+  const notify = useToast();
+  const logoutAction = useAsyncAction();
+  const [loading, setLoading] = useState(true);
+  const [reloadKey, setReloadKey] = useState(0);
+  const showApiError = (message: string) => notify(message, 'error', { label: 'Tải lại dữ liệu', onClick: () => setReloadKey(value => value + 1) });
+  const chat = useChat(user.role === 'user', showApiError, async () => { setCheckIns(await apiClient.getCheckIns()); });
   const [crisisDrawerOpen, setCrisisDrawerOpen] = useState(false);
+  const [inputReviews, setInputReviews] = useState<InputReview[]>([]);
+  const checkinSafety = useRef(false);
+  const applyInputReview = (review?: InputReview) => {
+    if (!review) return;
+    if (review.decision === 'SAFETY') {
+      setInputReviews([]); setCrisisDrawerOpen(true);
+      return;
+    }
+    setInputReviews(previous => [
+      ...previous.filter(item => item.source_id !== review.source_id),
+      ...(review.decision === 'ASK_FOLLOWUP' && review.response_status === 'pending' ? [review] : []),
+    ]);
+  };
   const [counselorDrawerOpen, setCounselorDrawerOpen] = useState(false);
   const [activeScreeningPrompt, setActiveScreeningPrompt] =
     useState<AdaptiveScreeningPrompt | null>(null);
-  const [isMochiStreaming, setIsMochiStreaming] = useState(false);
   const [healthStatus, setHealthStatus] = useState<HealthStatusDTO>({
-    status: 'offline_pwa',
-    version: '2.0.0',
+    status: 'connecting',
+    version: 'main',
     geminiConfigured: false,
-    model: 'client-safety-fallback',
+    model: '',
     online: false,
   });
 
+  const [dailyCheckIn, setDailyCheckIn] = useState<CheckIn | null>(null);
+  const [checkinDate, setCheckinDate] = useState(localDateKey(new Date()));
+  const dailyFlowPending = useRef(false);
+  const [dailyFlowLoading, setDailyFlowLoading] = useState<'checkin' | 'journal' | null>(null);
   const [editingJournal, setEditingJournal] = useState<JournalEntry | null>(null);
   const [activeExerciseId, setActiveExerciseId] = useState<WellnessExerciseId>('gratitude');
   const [completedExerciseIds, setCompletedExerciseIds] = useState<WellnessExerciseId[]>(() => {
-    const saved = localStorage.getItem('mindcare_completed_exercises');
+    const saved = localStorage.getItem(`mindcare_completed_exercises_${user.id}`);
     if (!saved) return [];
     const parsed = JSON.parse(saved);
     return parsed?.date === localDateKey(new Date()) ? parsed.ids || [] : [];
@@ -167,7 +128,7 @@ export default function App() {
   const [journalScrollPosition, setJournalScrollPosition] = useState(0);
   const [galleryScrollPosition, setGalleryScrollPosition] = useState(0);
   const [galleryFavoriteIds, setGalleryFavoriteIds] = useState<string[]>(() => {
-    const saved = localStorage.getItem('mindcare_gallery_favorites');
+    const saved = localStorage.getItem(`mindcare_gallery_favorites_${user.id}`);
     return saved
       ? JSON.parse(saved)
       : buildGalleryPhotos(journals)
@@ -175,10 +136,10 @@ export default function App() {
           .map((photo) => photo.id);
   });
   const [galleryNotes, setGalleryNotes] = useState<Record<string, string>>(() => {
-    const saved = localStorage.getItem('mindcare_gallery_notes');
+    const saved = localStorage.getItem(`mindcare_gallery_notes_${user.id}`);
     return saved ? JSON.parse(saved) : {};
   });
-  const galleryPhotos = buildGalleryPhotos(journals);
+  const galleryPhotos = buildGalleryPhotos(journals).filter(photo => !photo.simulated);
 
   const applyIncomingRiskSnapshot = useCallback(
     (snapshot: RiskSnapshot, forceOpenCrisis = false) => {
@@ -193,202 +154,89 @@ export default function App() {
     []
   );
 
-  // Initial Synchronization with Backend (gracefully falling back to localStorage)
   useEffect(() => {
-    apiClient.getClientId();
+    if (user.role !== 'user') { setLoading(false); return; }
     let mounted = true;
-
-    Promise.all([
-      apiClient.checkHealth(),
-      apiClient.getRiskState(),
-      apiClient.getConsent(),
-      apiClient.getCheckIns(),
-      apiClient.getJournals(),
-      apiClient.getContacts(),
-    ]).then(([health, snap, consent, remoteCheckins, remoteJournals, remoteContacts]) => {
+    setLoading(true);
+    const tasks = [
+      apiClient.checkHealth().then(value => { if (mounted) setHealthStatus(value); }),
+      apiClient.getConsent().then(value => { if (mounted) setConsentProfile(value); }),
+      apiClient.getCheckIns().then(value => { if (mounted) setCheckIns(value); }),
+      apiClient.getJournals().then(value => { if (mounted) setJournals(value); }),
+      apiClient.getContacts().then(value => { if (mounted) setContacts(value); }),
+      apiClient.getPendingInputReviews().then(value => { if (mounted) setInputReviews(value.items); }),
+    ];
+    Promise.allSettled(tasks).then(results => {
       if (!mounted) return;
-      setHealthStatus(health);
-      setRiskSnapshot(snap);
-      if (snap.adaptiveScreeningPrompt) {
-        setActiveScreeningPrompt(snap.adaptiveScreeningPrompt);
-      }
-      if (snap.currentTier === 'L4') {
-        setCrisisDrawerOpen(true);
-      }
-      setConsentProfile(consent);
-      if (Array.isArray(remoteCheckins) && remoteCheckins.length > 0) {
-        setCheckIns(remoteCheckins);
-      }
-      if (health.online) {
-        if (Array.isArray(remoteJournals)) {
-          setJournals(remoteJournals);
-        }
-        if (Array.isArray(remoteContacts)) {
-          setContacts(remoteContacts);
-        }
-      } else {
-        if (Array.isArray(remoteJournals) && remoteJournals.length > 0) {
-          setJournals(remoteJournals);
-        }
-        if (Array.isArray(remoteContacts) && remoteContacts.length > 0) {
-          setContacts(remoteContacts);
-        }
-      }
+      const errors = results.filter((item): item is PromiseRejectedResult => item.status === 'rejected');
+      if (errors.length) showApiError([...new Set(errors.map(item => errorMessage(item.reason)))].join(' '));
+      setLoading(false);
     });
-
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  // Sync to localStorage
-  useEffect(() => {
-    localStorage.setItem('mindcare_checkins', JSON.stringify(checkIns));
-  }, [checkIns]);
+    return () => { mounted = false; };
+  }, [user.id, user.role, reloadKey]);
 
   useEffect(() => {
-    localStorage.setItem('mindcare_journals', JSON.stringify(journals));
-  }, [journals]);
+    localStorage.setItem(`mindcare_completed_exercises_${user.id}`, JSON.stringify({ date: localDateKey(new Date()), ids: completedExerciseIds }));
+  }, [completedExerciseIds, user.id]);
+  useEffect(() => { localStorage.setItem(`mindcare_gallery_favorites_${user.id}`, JSON.stringify(galleryFavoriteIds)); }, [galleryFavoriteIds, user.id]);
+  useEffect(() => { localStorage.setItem(`mindcare_gallery_notes_${user.id}`, JSON.stringify(galleryNotes)); }, [galleryNotes, user.id]);
 
-  useEffect(() => {
-    localStorage.setItem('mindcare_contacts', JSON.stringify(contacts));
-  }, [contacts]);
-
-  useEffect(() => {
-    localStorage.setItem('mindcare_habits', JSON.stringify(habits));
-  }, [habits]);
-
-  useEffect(() => {
-    localStorage.setItem('mindcare_chat', JSON.stringify(chatMessages));
-  }, [chatMessages]);
-
-  useEffect(() => {
-    localStorage.setItem(
-      'mindcare_completed_exercises',
-      JSON.stringify({ date: localDateKey(new Date()), ids: completedExerciseIds })
-    );
-  }, [completedExerciseIds]);
-
-  useEffect(() => {
-    localStorage.setItem('mindcare_gallery_favorites', JSON.stringify(galleryFavoriteIds));
-  }, [galleryFavoriteIds]);
-
-  useEffect(() => {
-    localStorage.setItem('mindcare_gallery_notes', JSON.stringify(galleryNotes));
-  }, [galleryNotes]);
-
-  const latestCheckIn = checkIns[0] || INITIAL_CHECKINS[0];
-
-  const handleUpdateConsent = (nextConsent: ConsentProfile) => {
-    setConsentProfile(nextConsent);
-    apiClient.updateConsent(nextConsent).then((saved) => {
-      setConsentProfile(saved);
-    });
+  // An empty form default is not displayed as a recorded check-in.
+  const latestCheckIn = checkIns[0] || {
+    id: '', date: '', dayLabel: '', time: '', mood: 6, moodLabel: '', stress: 4,
+    stressLabel: '', sleepHours: 7, sleepQuality: 'good' as const, emotions: [],
+    note: '', allowAiPersonalize: false, createdAt: 0,
   };
-
-  // Actions
-  const handleSaveCheckIn = (newCheckIn: CheckIn) => {
-    const nextCheckIns = [newCheckIn, ...checkIns.filter((c) => c.id !== newCheckIn.id)];
-    setCheckIns((prev) => [newCheckIn, ...prev.filter((c) => c.id !== newCheckIn.id)]);
+  const handleUpdateConsent = async (next: ConsentProfile) => {
+    try { setConsentProfile(await apiClient.updateConsent(next)); }
+    catch (error) { showApiError(errorMessage(error)); setConsentProfile(await apiClient.getConsent()); throw error; }
+  };
+  const handleSaveCheckIn = async (draft: CheckIn) => {
+    const existing = checkIns.find(item => item.date === draft.date);
+    const result = await apiClient.createCheckIn({ ...draft, id: existing?.id || draft.id });
+    checkinSafety.current = result.lightAnalysis?.decision === 'SAFETY';
+    applyInputReview(result.lightAnalysis);
+    setCheckIns(previous => [result.checkIn, ...previous.filter(item => item.id !== result.checkIn.id)].sort((a, b) => b.date.localeCompare(a.date)));
+    setJournals(previous => previous.map(entry => entry.checkinDate === result.checkIn.date ? { ...entry, moodScore: result.checkIn.mood, tag: result.checkIn.moodLabel, emotions: result.checkIn.emotions, checkinId: result.checkIn.id } : entry));
+  };
+  const openDailyFlow = async (writeJournal: boolean) => {
+    if (dailyFlowPending.current) return;
+    dailyFlowPending.current = true;
+    setDailyFlowLoading(writeJournal ? 'journal' : 'checkin');
     try {
-      localStorage.setItem('mindcare_checkins', JSON.stringify(nextCheckIns));
-    } catch {
-      // The component state remains usable if browser storage is unavailable.
-    }
-
-    apiClient.createCheckIn(newCheckIn).then((res) => {
-      setCheckIns((prev) => [
-        res.checkIn,
-        ...prev.filter((c) => c.id !== res.checkIn.id && c.id !== newCheckIn.id),
-      ]);
-      applyIncomingRiskSnapshot(res.riskSnapshot);
-    });
-
-    // If user wrote a personal note during check-in, sync it as an encrypted journal entry
-    if (newCheckIn.note && newCheckIn.note.trim()) {
-      const now = new Date();
-      const formatted = formatRealVietnameseDate(now);
-      const entryId = 'j-' + Date.now();
-      const optimisticEntry: JournalEntry = {
-        id: entryId,
-        date: formatted.date,
-        dayLabel: formatted.dayLabel,
-        time: formatted.time,
-        title: `Ghi chép tâm trạng: ${newCheckIn.moodLabel}`,
-        content: newCheckIn.note,
-        tag: newCheckIn.moodLabel,
-        moodScore: newCheckIn.mood,
-        aiEstimateLabel: newCheckIn.moodLabel,
-        aiEstimateScore: newCheckIn.mood,
-        aiBarWidth: Math.min(100, newCheckIn.mood * 10),
-        isEncrypted: true,
-        allowAiRef: newCheckIn.allowAiPersonalize,
-        createdAt: now.getTime(),
-      };
-      setJournals((prev) => [optimisticEntry, ...prev]);
-
-      apiClient.createJournal(optimisticEntry).then((res) => {
-        setJournals((prev) =>
-          prev.map((item) => (item.id === entryId ? res.journal : item))
-        );
-        applyIncomingRiskSnapshot(res.riskSnapshot);
-      });
-    }
-
+      const day = await apiClient.getTodayCheckIn();
+      setCheckinDate(day.date); setDailyCheckIn(day.checkIn); setEditingJournal(null);
+      if (day.checkIn) setCheckIns(previous => [day.checkIn!, ...previous.filter(item => item.date !== day.date)].sort((a, b) => b.date.localeCompare(a.date)));
+      setSubScreen(writeJournal && day.completed ? 'journal_edit' : 'checkin');
+      window.scrollTo({ top: 0 });
+    } catch (error) { showApiError(errorMessage(error)); }
+    finally { dailyFlowPending.current = false; setDailyFlowLoading(null); }
   };
-
-  const handleSaveJournal = async (journalData: Partial<JournalEntry>) => {
-    if (editingJournal) {
-      const mergedDraft: JournalEntry = {
-        ...editingJournal,
-        ...journalData,
-        isEncrypted: true,
-      };
-      const res = await apiClient.updateJournal(editingJournal.id, mergedDraft);
-      setJournals((prev) =>
-        prev.map((j) => (j.id === editingJournal.id ? res.journal : j))
-      );
-      applyIncomingRiskSnapshot(res.riskSnapshot);
-    } else {
-      const now = new Date();
-      const formatted = formatRealVietnameseDate(now);
-      const newId = 'j-' + Date.now();
-      const payload: JournalEntry = {
-        id: newId,
-        date: formatted.date,
-        dayLabel: formatted.dayLabel,
-        time: formatted.time,
-        title: journalData.title || 'Nhật ký cá nhân',
-        content: journalData.content || '',
-        tag: journalData.tag || 'Nhẹ nhõm',
-        moodScore: journalData.moodScore || 6,
-        aiEstimateLabel: journalData.aiEstimateLabel || 'Tích cực nhẹ',
-        aiEstimateScore: journalData.aiEstimateScore || 6,
-        aiBarWidth: journalData.aiBarWidth || 60,
-        isEncrypted: true,
-        allowAiRef: journalData.allowAiRef || false,
-        createdAt: now.getTime(),
-        imageUrl: journalData.imageUrl,
-      };
-      const res = await apiClient.createJournal(payload);
-      setJournals((prev) => [res.journal, ...prev]);
-      applyIncomingRiskSnapshot(res.riskSnapshot);
-    }
-    setEditingJournal(null);
-    setSubScreen(null);
-    setActiveTab('journal');
-  };
-
-  const handleDeleteJournal = (journalId: string) => {
-    setJournals((prev) => prev.filter((j) => j.id !== journalId));
-    if (editingJournal?.id === journalId) {
-      setEditingJournal(null);
-      if (subScreen === 'journal_edit') {
-        setSubScreen(null);
-        setActiveTab('journal');
+  const handleSaveJournal = async (draft: Partial<JournalEntry>) => {
+    try {
+      if (editingJournal) {
+        const result = await apiClient.updateJournal(editingJournal.id, { ...editingJournal, ...draft });
+        applyInputReview(result.lightAnalysis);
+        setJournals(previous => previous.map(item => item.id === editingJournal.id ? result.journal : item));
+      } else {
+        const now = new Date();
+        const result = await apiClient.createJournal({ ...draft, id: '', content: draft.content || '', createdAt: now.getTime() } as JournalEntry);
+        applyInputReview(result.lightAnalysis);
+        setJournals(previous => [result.journal, ...previous]);
       }
+      setEditingJournal(null); setSubScreen(null); setActiveTab('journal');
+      notify('Đã lưu nhật ký.', 'success');
+    } catch (error) {
+      if (error instanceof ApiError && ['CHECKIN_REQUIRED', 'CHECKIN_INCOMPLETE'].includes(error.code)) await openDailyFlow(true);
+      throw error;
     }
-    apiClient.deleteJournal(journalId);
+  };
+  const handleDeleteJournal = async (id: string) => {
+    try {
+      await apiClient.deleteJournal(id); setJournals(previous => previous.filter(item => item.id !== id));
+      setInputReviews(previous => previous.filter(item => item.source_id !== id));
+      if (editingJournal?.id === id) { setEditingJournal(null); setSubScreen(null); setActiveTab('journal'); }
+    } catch (error) { showApiError(errorMessage(error)); throw error; }
   };
 
   const handleToggleHabit = (id: string) => {
@@ -413,143 +261,17 @@ export default function App() {
     );
   };
 
-  const handleSaveContact = (contact: TrustedContact) => {
-    setContacts((prev) => [...prev, contact]);
-    setSubScreen('contacts');
-    apiClient.createContact(contact).then((saved) => {
-      setContacts((prev) => prev.map((c) => (c.id === contact.id ? saved : c)));
-    });
+  const handleSaveContact = async (contact: TrustedContact) => {
+    const saved = await apiClient.createContact(contact);
+    setContacts(previous => [...previous, saved]); setSubScreen('contacts');
   };
-
-  const handleUpdateContact = (contactId: string, patch: Partial<TrustedContact>) => {
-    setContacts((prev) =>
-      prev.map((c) => (c.id === contactId ? { ...c, ...patch, neverShareJournal: true } : c))
-    );
-    apiClient.updateContact(contactId, patch).then((saved) => {
-      setContacts((prev) => prev.map((c) => (c.id === contactId ? saved : c)));
-    });
+  const handleUpdateContact = async (id: string, patch: Partial<TrustedContact>) => {
+    const saved = await apiClient.updateContact(id, patch);
+    setContacts(previous => previous.map(item => item.id === id ? saved : item));
   };
-
-  const handleDeleteContact = (contactId: string) => {
-    setContacts((prev) => prev.filter((c) => c.id !== contactId));
-    apiClient.deleteContact(contactId);
+  const handleDeleteContact = async (id: string) => {
+    await apiClient.deleteContact(id); setContacts(previous => previous.filter(item => item.id !== id));
   };
-
-  // Real-time SSE Streaming Mochi Chat with 4-Layer Safety Engine
-  const handleSendMessage = (text: string) => {
-    const now = new Date();
-    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(
-      now.getMinutes()
-    ).padStart(2, '0')}`;
-
-    const userMsg: ChatMessage = {
-      id: 'm-' + Date.now(),
-      sender: 'user',
-      text,
-      time: timeStr,
-    };
-
-    const assistantMsgId = 'm-ai-' + (Date.now() + 1);
-    const placeholderAiMsg: ChatMessage = {
-      id: assistantMsgId,
-      sender: 'assistant',
-      text: '',
-      time: timeStr,
-    };
-
-    const historyPayload = [...chatMessages, userMsg]
-      .filter((m) => m.text.trim().length > 0)
-      .slice(-8)
-      .map((m) => ({
-        sender: m.sender,
-        text: m.text,
-      }));
-
-    setChatMessages((prev) => [...prev, userMsg, placeholderAiMsg]);
-    setIsMochiStreaming(true);
-
-    const canSendCheckinContext =
-      consentProfile.allowAiCheckinPersonalize && latestCheckIn.allowAiPersonalize;
-
-    streamMochiChat(
-      {
-        message: text,
-        history: historyPayload,
-        latestCheckIn: canSendCheckinContext
-          ? {
-              mood: latestCheckIn.mood,
-              stress: latestCheckIn.stress,
-              sleepHours: latestCheckIn.sleepHours,
-              allowAiPersonalize: true,
-            }
-          : {
-              mood: 6,
-              stress: 5,
-              sleepHours: 7,
-              allowAiPersonalize: false,
-            },
-      },
-      {
-        onMeta: (meta) => {
-          if (meta.riskSnapshot) {
-            applyIncomingRiskSnapshot(meta.riskSnapshot, meta.openCrisisDrawer);
-          } else if (meta.openCrisisDrawer) {
-            setCrisisDrawerOpen(true);
-          }
-          if (meta.adaptiveScreeningPrompt) {
-            setActiveScreeningPrompt(meta.adaptiveScreeningPrompt);
-          }
-          setChatMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantMsgId
-                ? {
-                    ...m,
-                    gateRoute: meta.gateRoute,
-                    riskTier: meta.riskSnapshot?.currentTier,
-                    circuitBreakerActivated: meta.circuitBreakerActivated,
-                    isInsightCard: Boolean(meta.insightData),
-                    insightData: meta.insightData,
-                  }
-                : m
-            )
-          );
-        },
-        onChunk: (chunkText) => {
-          setChatMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantMsgId ? { ...m, text: m.text + chunkText } : m
-            )
-          );
-        },
-        onSafetyRewrite: (fullSafeText) => {
-          setChatMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantMsgId
-                ? { ...m, text: fullSafeText, safetyRewritten: true }
-                : m
-            )
-          );
-        },
-        onDone: (fullText, outputVerified) => {
-          setChatMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantMsgId
-                ? {
-                    ...m,
-                    text: fullText || m.text,
-                    outputVerified,
-                  }
-                : m
-            )
-          );
-          setIsMochiStreaming(false);
-        },
-      }
-    ).catch(() => {
-      setIsMochiStreaming(false);
-    });
-  };
-
   const [isAiChatActive, setIsAiChatActive] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 && window.innerWidth < 1024 : false
@@ -605,29 +327,19 @@ export default function App() {
     subScreen === 'add_contact' ||
     (activeTab === 'ai' && isAiChatActive);
 
+  if (user.role !== 'user') return <><LoadingButton loading={logoutAction.busy} className="fixed top-3 right-16 z-[100] rounded-xl bg-white p-2" onClick={() => { void logoutAction.run('logout', async () => { await apiClient.logout().catch(() => undefined); onSignedOut(); }); }}>Đăng xuất</LoadingButton><CounselorTriageDrawer user={user} isOpen onClose={onSignedOut} /></>;
+
   return (
     <div className="min-h-[100dvh] bg-[var(--color-background)] flex justify-center items-start text-text-primary selection:bg-surface-mint selection:text-primary md:justify-start md:w-full">
-      {/* Quick Inspection & Safety Console Drawer */}
-      <ScreenSwitcherDrawer
-        currentTab={activeTab}
-        currentSub={subScreen}
-        currentRiskTier={riskSnapshot.currentTier}
-        onSelectScreen={(tab, sub) => {
-          setActiveTab(tab);
-          setSubScreen(sub);
-          setIsAiChatActive(false);
-        }}
-        onOpenCounselorTriage={() => setCounselorDrawerOpen(true)}
-        onOpenCrisisDrawer={() => setCrisisDrawerOpen(true)}
-      />
-
       {/* Desktop & Tablet Left Sidebar Navigation */}
       <DesktopSidebar
+        displayName={user.display_name}
         activeTab={activeTab}
         subScreen={subScreen}
         currentStreak={currentJournalStreak}
         collapsed={sidebarCollapsed}
         currentRiskTier={riskSnapshot.currentTier}
+        riskAvailable={riskSnapshot.available !== false}
         healthStatus={healthStatus}
         onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
         onSelectTab={(tab) => {
@@ -638,7 +350,8 @@ export default function App() {
         }}
         onOpenSubScreen={(sub) => {
           if (sub === 'sharing') setSharingEntryRoute('feed');
-          setSubScreen(sub);
+          if (sub === 'journal_edit' || sub === 'checkin') void openDailyFlow(sub === 'journal_edit');
+          else setSubScreen(sub);
           setShowQuickActions(false);
         }}
         onQuickAdd={() => setShowQuickActions(true)}
@@ -649,17 +362,17 @@ export default function App() {
       {/* Responsive Container */}
       <main className="w-full max-w-[420px] min-h-[100dvh] bg-[var(--color-background)] flex flex-col relative shadow-2xl border-x border-[var(--color-border)] overflow-x-clip md:max-w-none md:flex-1 md:min-w-0 md:shadow-none md:border-x-0">
         <TopStatusBar />
-
         {subScreen === 'onboarding' ? (
           <OnboardingScreen onStart={() => setSubScreen(null)} />
         ) : subScreen === 'checkin' ? (
           <CheckInModal
-            initialCheckIn={latestCheckIn}
+            initialCheckIn={dailyCheckIn || { ...latestCheckIn, id: '', date: '', note: '' }}
+            checkinDate={checkinDate}
             defaultAllowAi={consentProfile.allowAiCheckinPersonalize}
             onSave={handleSaveCheckIn}
             onComplete={(targetTab) => {
-              setSubScreen(null);
-              setActiveTab(targetTab);
+              if (targetTab === 'journal' && !checkinSafety.current) { setEditingJournal(null); setSubScreen('journal_edit'); }
+              else { setSubScreen(null); setActiveTab('home'); }
             }}
             onClose={() => setSubScreen(null)}
           />
@@ -692,14 +405,7 @@ export default function App() {
             onBack={returnToHomeFeed}
           />
         ) : subScreen === 'sharing' ? (
-          <SharingFlowScreen
-            initialRoute={sharingEntryRoute}
-            contacts={contacts}
-            riskSnapshot={riskSnapshot}
-            onRiskSnapshotUpdate={(snap) => applyIncomingRiskSnapshot(snap)}
-            onOpenCrisisSupport={() => setCrisisDrawerOpen(true)}
-            onBackHome={returnToHomeFeed}
-          />
+          <SharingFlowScreen initialRoute={sharingEntryRoute} contacts={contacts} onBackHome={returnToHomeFeed} />
         ) : subScreen === 'journal_gallery' ? (
           <JournalGalleryScreen
             photos={galleryPhotos}
@@ -717,8 +423,7 @@ export default function App() {
               window.scrollTo({ top: 0 });
             }}
             onWriteJournal={() => {
-              setEditingJournal(null);
-              setSubScreen('journal_edit');
+              void openDailyFlow(true);
             }}
           />
         ) : subScreen === 'journal_photo' ? (
@@ -799,6 +504,8 @@ export default function App() {
             onUpdateConsent={handleUpdateConsent}
             onOpenCounselorTriage={() => setCounselorDrawerOpen(true)}
             onOpenCrisisSafeMode={() => setCrisisDrawerOpen(true)}
+            user={user}
+            onSignedOut={onSignedOut}
             onBack={() => setSubScreen(null)}
           />
         ) : (
@@ -806,21 +513,23 @@ export default function App() {
           <>
             {activeTab === 'home' && (
               <HomeScreen
-                checkIn={latestCheckIn}
+                dailyFlowLoading={dailyFlowLoading}
+                displayName={user.display_name}
+                checkIn={checkIns[0]}
                 checkIns={checkIns}
                 journals={journals}
                 riskSnapshot={riskSnapshot}
                 completedExerciseIds={completedExerciseIds}
+                favoriteJournalIds={galleryFavoriteIds.map(id => id.replace(/^journal-photo-/, ''))}
                 startedExerciseIds={startedExerciseIds}
                 onOpenCheckIn={() => {
                   setHomeScrollPosition(window.scrollY);
-                  setSubScreen('checkin');
+                  void openDailyFlow(false);
                 }}
                 onOpenSettings={() => setSubScreen('settings')}
                 onOpenStreak={() => openHomeDetail('streak_details')}
                 onOpenJournal={() => {
-                  setEditingJournal(null);
-                  setSubScreen('journal_edit');
+                  void openDailyFlow(true);
                 }}
                 onOpenExercise={(id) => {
                   setActiveExerciseId(id);
@@ -845,6 +554,7 @@ export default function App() {
 
             {activeTab === 'journal' && (
               <JournalScreen
+                openingJournal={dailyFlowLoading === 'journal'}
                 entries={journals}
                 checkIns={checkIns}
                 onDeleteJournal={handleDeleteJournal}
@@ -854,8 +564,7 @@ export default function App() {
                   window.scrollTo({ top: 0 });
                 }}
                 onOpenNewJournal={() => {
-                  setEditingJournal(null);
-                  setSubScreen('journal_edit');
+                  void openDailyFlow(true);
                 }}
                 onEditJournal={(entry) => {
                   setEditingJournal(entry);
@@ -872,13 +581,14 @@ export default function App() {
             {activeTab === 'ai' && (
               <MindCareAIScreen
                 checkIn={latestCheckIn}
-                messages={chatMessages}
-                isStreaming={isMochiStreaming}
+                chat={chat}
+                messages={chat.messages}
+                isStreaming={chat.sending || !!chat.pending}
                 riskSnapshot={riskSnapshot}
                 consentProfile={consentProfile}
                 healthStatus={healthStatus}
                 activeScreeningPrompt={activeScreeningPrompt}
-                onSendMessage={handleSendMessage}
+                onSendMessage={chat.send}
                 onOpenBreathing={() => setSubScreen('breathing')}
                 onOpenSettings={() => setSubScreen('settings')}
                 onOpenCrisisDrawer={() => setCrisisDrawerOpen(true)}
@@ -893,6 +603,9 @@ export default function App() {
                 checkIns={checkIns}
                 onOpenSettings={() => setSubScreen('settings')}
                 onOpenSelfCare={() => setSubScreen('selfcare')}
+                onOpenCheckIn={() => {
+                  void openDailyFlow(false);
+                }}
               />
             )}
           </>
@@ -919,12 +632,12 @@ export default function App() {
             <button
               onClick={() => setShowQuickActions(false)}
               aria-label="Đóng menu thao tác nhanh"
-              className="fixed inset-0 z-40 bg-[var(--color-text-primary)]/20 backdrop-blur-[1px]"
+              className="ui-overlay fixed inset-0 z-40 bg-[var(--color-text-primary)]/20 backdrop-blur-[1px]"
               type="button"
             />
             <section
               aria-label="Thao tác nhanh"
-              className="fixed bottom-[86px] left-1/2 z-50 w-[calc(100%-32px)] max-w-[388px] -translate-x-1/2 rounded-[24px] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-[0_16px_48px_rgba(31,92,67,0.18)] md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-[460px] md:p-6"
+              className="ui-popover fixed bottom-[86px] left-1/2 z-50 w-[calc(100%-32px)] max-w-[388px] -translate-x-1/2 rounded-[24px] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-[0_16px_48px_rgba(31,92,67,0.18)] md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-[460px] md:p-6"
             >
               <div className="mb-3 flex items-center justify-between">
                 <div>
@@ -950,25 +663,26 @@ export default function App() {
                   { label: 'Viết nhật ký', icon: 'edit_note', action: 'journal' },
                   { label: 'Thở chậm', icon: 'air', action: 'breathing' },
                 ].map((item) => (
-                  <button
+                  <LoadingButton
+                    loading={dailyFlowLoading === item.action}
+                    disabled={dailyFlowLoading !== null}
                     key={item.action}
-                    onClick={() => {
-                      setShowQuickActions(false);
+                    onClick={async () => {
                       if (item.action === 'checkin') {
-                        setSubScreen('checkin');
+                        await openDailyFlow(false);
                       } else if (item.action === 'journal') {
-                        setEditingJournal(null);
-                        setSubScreen('journal_edit');
+                        await openDailyFlow(true);
                       } else {
                         setSubScreen('breathing');
                       }
+                      setShowQuickActions(false);
                     }}
                     className="flex min-h-[86px] flex-col items-center justify-center gap-2 rounded-2xl border border-[var(--color-border)] bg-[#FAF8F2] px-2 text-[10.5px] font-bold text-[var(--color-primary)] transition hover:bg-[var(--color-surface-mint)] active:scale-95"
                     type="button"
                   >
                     <span className="material-symbols-outlined text-[23px]">{item.icon}</span>
                     {item.label}
-                  </button>
+                  </LoadingButton>
                 ))}
               </div>
             </section>
@@ -976,7 +690,11 @@ export default function App() {
         )}
       </main>
 
-      {/* WHO PFA Crisis Safe Mode Drawer (Auto-opens on L4 or manual Safe Buoy trigger) */}
+      {/* Main safety plan and pending support request */}
+      {!crisisDrawerOpen && inputReviews[0] && <InputReviewModal key={inputReviews[0].run_id} review={inputReviews[0]} onResolved={result => {
+        setInputReviews(previous => previous.slice(1));
+        if (result?.decision === 'SAFETY') { setInputReviews([]); setCrisisDrawerOpen(true); setSubScreen(null); }
+      }} />}
       <CrisisSafeModeDrawer
         isOpen={crisisDrawerOpen}
         riskSnapshot={riskSnapshot}
@@ -987,13 +705,11 @@ export default function App() {
         onOpenSafetyPlanEditor={() => setSubScreen('contacts')}
       />
 
-      {/* Counselor HITL Triage & Audit Verification Console */}
+      {/* Role-protected review and assignment */}
       <CounselorTriageDrawer
         isOpen={counselorDrawerOpen}
         onClose={() => setCounselorDrawerOpen(false)}
-        onRiskStateRefresh={() => {
-          apiClient.getRiskState().then(setRiskSnapshot);
-        }}
+        user={user}
       />
 
       <PwaUpdatePrompt isComposing={isComposing} />

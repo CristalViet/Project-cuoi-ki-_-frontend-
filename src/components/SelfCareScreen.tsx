@@ -1,3 +1,5 @@
+import { LoadingButton } from './LoadingButton';
+import { useAsyncAction } from '../hooks/useAsyncAction';
 import React, { useEffect, useState } from 'react';
 import {
   DailyHabit,
@@ -103,9 +105,7 @@ export const SelfCareScreen: React.FC<SelfCareScreenProps> = ({
         setActiveScale(riskSnapshot.adaptiveScreeningPrompt.recommendedScale);
       }
     } else {
-      apiClient.getRiskState().then((snap) => {
-        setLocalRisk(snap);
-      });
+      setLocalRisk(DEFAULT_RISK_SNAPSHOT);
     }
   }, [riskSnapshot]);
 
@@ -169,14 +169,15 @@ export const SelfCareScreen: React.FC<SelfCareScreenProps> = ({
     setScaleLaunchNonce((n) => n + 1);
   };
 
-  const handleOpenSafetyPlanClick = async () => {
+  const safetyPlanAction = useAsyncAction();
+  const handleOpenSafetyPlanClick = () => safetyPlanAction.run('open', async () => {
     if (onOpenSafetyPlan) {
       onOpenSafetyPlan();
       return;
     }
     const plan = await apiClient.getSafetyPlan().catch(() => DEFAULT_SAFETY_PLAN);
     setFallbackSafetyPlanModal(plan);
-  };
+  });
 
   return (
     <div className="flex-1 flex flex-col bg-page-background text-text-primary px-4 md:px-8 pt-1 pb-24 md:pb-12 space-y-4">
@@ -331,7 +332,7 @@ export const SelfCareScreen: React.FC<SelfCareScreenProps> = ({
 
             {/* Quick Safety Plan & Crisis Safe Buoy Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-[#D7E6D2]">
-              <button
+              <LoadingButton loading={safetyPlanAction.busy}
                 type="button"
                 onClick={handleOpenSafetyPlanClick}
                 className="rounded-2xl bg-[#FFFCF7] hover:bg-[#E7F1DF]/70 border border-[#CFE2CA] p-3.5 text-left flex items-center gap-3 transition-all active:scale-[0.98] cursor-pointer shadow-2xs"
@@ -341,16 +342,16 @@ export const SelfCareScreen: React.FC<SelfCareScreenProps> = ({
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-[13.5px] font-bold text-[#1F5C43] truncate">
-                    Kế hoạch an toàn 6 bước
+                    Kế hoạch an toàn cá nhân
                   </p>
                   <p className="text-[11.5px] text-[#6B756D] leading-snug">
-                    Chuẩn Stanley-Brown cá nhân hóa
+                    Các bước tự hỗ trợ và ghi chú
                   </p>
                 </div>
                 <span className="material-symbols-outlined text-[18px] text-[#1F5C43] shrink-0">
                   chevron_right
                 </span>
-              </button>
+              </LoadingButton>
 
               <button
                 type="button"
@@ -367,10 +368,10 @@ export const SelfCareScreen: React.FC<SelfCareScreenProps> = ({
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-[13.5px] font-bold text-[#1F5C43] truncate">
-                    Mở Phao An Toàn (WHO PFA)
+                    Mở kế hoạch an toàn và hỗ trợ
                   </p>
                   <p className="text-[11.5px] text-[#756455] leading-snug">
-                    Hotline 1-chạm &amp; SOS ấm áp
+                    Liên hệ và yêu cầu người hỗ trợ xem xét
                   </p>
                 </div>
                 <span className="material-symbols-outlined text-[18px] text-[#A7683F] shrink-0">
@@ -841,16 +842,16 @@ export const SelfCareScreen: React.FC<SelfCareScreenProps> = ({
       {/* Fallback 6-Step Safety Plan Quick Viewer Modal (if parent onOpenSafetyPlan not wired) */}
       {fallbackSafetyPlanModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          className="ui-overlay fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setFallbackSafetyPlanModal(null)}
         >
           <div
-            className="bg-surface-card rounded-[26px] max-w-[500px] w-full max-h-[88dvh] overflow-y-auto p-5 border border-border-subtle shadow-2xl space-y-3"
+            className="ui-dialog bg-surface-card rounded-[26px] max-w-[500px] w-full max-h-[88dvh] overflow-y-auto p-5 border border-border-subtle shadow-2xl space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
               <h3 className="text-[16px] font-bold text-primary">
-                Kế hoạch an toàn 6 bước Stanley-Brown
+                Kế hoạch an toàn cá nhân Stanley-Brown
               </h3>
               <button
                 type="button"
@@ -893,11 +894,11 @@ export const SelfCareScreen: React.FC<SelfCareScreenProps> = ({
       {/* Inline Exercise Guide Modal */}
       {selectedGuide && (
         <div
-          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          className="ui-overlay fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setSelectedGuide(null)}
         >
           <div
-            className="bg-surface-card rounded-2xl max-w-[440px] w-full p-5 border border-border-subtle shadow-2xl space-y-4"
+            className="ui-dialog bg-surface-card rounded-2xl max-w-[440px] w-full p-5 border border-border-subtle shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">

@@ -28,7 +28,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onStart }) =
       title: 'Thấu hiểu xu hướng bản thân',
       desc: 'Nhận diện nhịp điệu sinh hoạt qua biểu đồ minh bạch và nhật ký bảo mật riêng tư tuyệt đối.',
       badgeIcon: 'lock',
-      badgeText: 'Mã hóa AES-256-GCM',
+      badgeText: 'Mã hóa dữ liệu trên máy chủ',
     },
     {
       step: 'Bước 3/3',

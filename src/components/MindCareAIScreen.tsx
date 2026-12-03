@@ -1,3 +1,12 @@
+import {
+  ChatFeedbackControls,
+  ChatPendingBanner,
+  ChatProposal,
+  ChatSessionList,
+  ChatSessionMenu,
+} from './ChatControls';
+import type { ChatController } from '../hooks/useChat';
+import { LoadingButton } from './LoadingButton';
 import React, { useState, useRef, useEffect } from 'react';
 import {
   AdaptiveScreeningPrompt,
@@ -57,6 +66,7 @@ interface SpeechRecognitionInstance {
 }
 
 interface MindCareAIScreenProps {
+  chat: ChatController;
   checkIn: CheckIn;
   messages: ChatMessage[];
   isStreaming?: boolean;
@@ -64,7 +74,7 @@ interface MindCareAIScreenProps {
   consentProfile?: ConsentProfile;
   healthStatus?: HealthStatusDTO;
   activeScreeningPrompt?: AdaptiveScreeningPrompt | null;
-  onSendMessage: (text: string) => void;
+  onSendMessage: (text: string) => Promise<void>;
   onOpenBreathing: () => void;
   onOpenSettings: () => void;
   onOpenCrisisDrawer?: () => void;
@@ -112,27 +122,27 @@ const TIER_META: Record<
   { label: string; pillCls: string; dotCls: string }
 > = {
   L0: {
-    label: 'An toàn · L0',
+    label: 'An toàn',
     pillCls: 'bg-[#E7F1DF] text-[#1F5C43] border-[#C8DEC1]',
     dotCls: 'bg-[#3FB950]',
   },
   L1: {
-    label: 'Đồng hành · L1',
+    label: 'Đồng hành',
     pillCls: 'bg-[#E7F1DF] text-[#1F5C43] border-[#C8DEC1]',
     dotCls: 'bg-[#3FB950]',
   },
   L2: {
-    label: 'Lưu tâm nhẹ · L2',
+    label: 'Lưu tâm nhẹ',
     pillCls: 'bg-[#FFF8EF] text-[#A7683F] border-[#EBD4B9]',
     dotCls: 'bg-[#E78A45]',
   },
   L3: {
-    label: 'Hỗ trợ ưu tiên · L3',
+    label: 'Hỗ trợ ưu tiên',
     pillCls: 'bg-[#FFF0E1] text-[#9E472A] border-[#ECC5A8]',
     dotCls: 'bg-[#E26D4D]',
   },
   L4: {
-    label: 'Phao An Toàn · L4',
+    label: 'Phao An Toàn',
     pillCls: 'bg-[#FFE7DC] text-[#9E3B1E] border-[#EAB59E]',
     dotCls: 'bg-[#D94E28]',
   },
@@ -154,6 +164,7 @@ export const SproutAvatar: React.FC<{ size?: number; showOnline?: boolean }> = (
         viewBox="0 0 100 100"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
       >
         <path
           d="M50 28C50 18 56 10 68 12C68 24 58 28 50 28Z"
@@ -208,6 +219,7 @@ export const SproutAvatar: React.FC<{ size?: number; showOnline?: boolean }> = (
 };
 
 export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
+  chat,
   checkIn,
   messages,
   isStreaming = false,
@@ -224,13 +236,18 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
   onBack,
   onActiveChatChange,
 }) => {
-  const [viewMode, setViewMode] = useState<'landing' | 'active'>('landing');
+  const [viewMode, setViewMode] = useState<'landing' | 'active'>(() =>
+    messages.length > 0 ? 'active' : 'landing'
+  );
+  const userReturnedToLandingRef = useRef(false);
 
   const [inputText, setInputText] = useState('');
   const [isListening, setIsListening] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [showCheckInContext, setShowCheckInContext] = useState(true);
   const [showPrivacySheet, setShowPrivacySheet] = useState(false);
+  const [showSessionDrawer, setShowSessionDrawer] = useState(false);
+  const [showQuickTools, setShowQuickTools] = useState(false);
   const [manualScreeningOpen, setManualScreeningOpen] = useState(false);
 
   const [suggestionsOpen, setSuggestionsOpen] = useState(true);
@@ -251,16 +268,15 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
   const voiceNoticeTimerRef = useRef<number | null>(null);
 
   const currentTier = riskSnapshot.currentTier || 'L0';
-  const tierBadge = TIER_META[currentTier];
+  const tierBadge =
+    riskSnapshot.available === false
+      ? { ...TIER_META.L0, label: 'Chưa đánh giá', dotCls: 'bg-gray-400' }
+      : TIER_META[currentTier];
   const allowCheckinPersonalize = consentProfile.allowAiCheckinPersonalize;
   const showAdaptiveScreening = Boolean(activeScreeningPrompt) || manualScreeningOpen;
 
   const aiEngineOnline = Boolean(healthStatus?.online);
-  const aiEngineStatusLabel = aiEngineOnline
-    ? healthStatus?.geminiConfigured
-      ? 'Online • Gemini Ready'
-      : 'Online • Risk Engine v2.0'
-    : 'Offline Safe-Mode';
+  const aiEngineStatusLabel = aiEngineOnline ? 'Máy chủ đã kết nối' : 'Chưa kết nối máy chủ';
   const aiEngineDotCls = aiEngineOnline ? 'bg-[#3FB950]' : 'bg-[#F59E0B]';
 
   const showTemporaryVoiceNotice = (msg: string) => {
@@ -273,14 +289,37 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
     }, 5000);
   };
 
+  // Auto-open active chat for returning users when history finishes loading
+  useEffect(() => {
+    if (chat.ready && messages.length > 0 && !userReturnedToLandingRef.current) {
+      setViewMode('active');
+    }
+  }, [chat.ready, messages.length]);
+
+  // Clean up speech recognition, timers, and relaxation audio on unmount
   useEffect(() => {
     return () => {
       recognitionRef.current?.abort();
+      soundEngine.stop();
       if (voiceNoticeTimerRef.current) {
         window.clearTimeout(voiceNoticeTimerRef.current);
       }
     };
   }, []);
+
+  // Global Esc dismiss for overlays
+  useEffect(() => {
+    if (!showPrivacySheet && !showSessionDrawer && !showQuickTools) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowPrivacySheet(false);
+        setShowSessionDrawer(false);
+        setShowQuickTools(false);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [showPrivacySheet, showSessionDrawer, showQuickTools]);
 
   useEffect(() => {
     onActiveChatChange?.(viewMode === 'active');
@@ -419,8 +458,9 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
     }
   };
 
-  const handleSend = () => {
-    if (!inputText.trim() || isStreaming) return;
+  const handleSend = async () => {
+    const draft = inputText.trim();
+    if (!draft || isStreaming) return;
     if (isListening) {
       recognitionRef.current?.stop();
       setIsListening(false);
@@ -431,11 +471,18 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
       // ignore
     }
     if (viewMode === 'landing') {
+      userReturnedToLandingRef.current = false;
       setViewMode('active');
     }
-    onSendMessage(inputText.trim());
+    // Optimistically clear input so user sees immediate send feedback
     setInputText('');
     setTimeout(() => scrollToBottom('smooth'), 120);
+    try {
+      await onSendMessage(draft);
+    } catch {
+      // Restore draft if submission was rejected (e.g. validation error)
+      setInputText((current) => (current ? current : draft));
+    }
   };
 
   const handleQuickChipClick = (chip: (typeof QUICK_TOPIC_CHIPS)[number]) => {
@@ -446,6 +493,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
       // ignore
     }
     if (viewMode === 'landing') {
+      userReturnedToLandingRef.current = false;
       setViewMode('active');
     }
     if (chip.action === 'screening') {
@@ -454,7 +502,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
       return;
     }
     if (chip.prompt) {
-      onSendMessage(chip.prompt);
+      void onSendMessage(chip.prompt).catch(() => undefined);
       setTimeout(() => scrollToBottom('smooth'), 140);
     }
   };
@@ -462,11 +510,12 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSend();
+      void handleSend();
     }
   };
 
   const openCurrentChat = () => {
+    userReturnedToLandingRef.current = false;
     setViewMode('active');
     setTimeout(() => scrollToBottom('smooth'), 150);
   };
@@ -491,77 +540,63 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
 
   const renderDesktopSidebar = () => (
     <aside
-      aria-label="Điều hướng trò chuyện với Mochi"
-      className="hidden lg:flex lg:w-[296px] xl:w-[320px] flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]/80 p-4 overflow-y-auto shrink-0"
+      aria-label="Lịch sử và công cụ trò chuyện với Mochi"
+      className="hidden lg:flex lg:w-[272px] xl:w-[292px] flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]/80 p-4 overflow-hidden shrink-0"
     >
-      <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]/70">
-        <div className="flex items-center gap-2.5">
+      <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-[var(--color-border)]/70">
+        <div className="flex items-center gap-2.5 min-w-0">
           <SproutAvatar size={36} showOnline={aiEngineOnline} />
-          <div>
-            <h2 className="text-[14px] font-bold text-[var(--color-primary)]">MindCare AI</h2>
-            <p className="text-[11px] text-[var(--color-text-secondary)] flex items-center gap-1">
-              <span className={`w-1.5 h-1.5 rounded-full ${aiEngineDotCls}`} />
-              <span>{aiEngineStatusLabel}</span>
+          <div className="min-w-0">
+            <h2 className="text-[14px] font-bold text-[var(--color-primary)] truncate">
+              MindCare AI
+            </h2>
+            <p className="text-[11px] text-[var(--color-text-secondary)] flex items-center gap-1 truncate">
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${aiEngineDotCls}`} />
+              <span className="truncate">{aiEngineStatusLabel}</span>
             </p>
           </div>
         </div>
-        <button
-          onClick={openCurrentChat}
-          type="button"
-          title="Mở cuộc trò chuyện hiện tại"
-          className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--color-surface-mint)] text-[var(--color-primary)] transition hover:bg-[var(--color-highlight)]"
-          aria-label="Mở cuộc trò chuyện hiện tại"
-        >
-          <span className="material-symbols-outlined text-[19px]">chat_bubble_outline</span>
-        </button>
       </div>
 
-      <div className="mt-4 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5">
-        <p className="text-[12px] font-bold text-[var(--color-primary)]">
-          Cuộc trò chuyện hiện tại
-        </p>
-        <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
-          Lịch sử các cuộc trò chuyện riêng chưa khả dụng. Tin nhắn hiện tại được lưu trên thiết bị này.
-        </p>
-        <button
-          onClick={openCurrentChat}
-          type="button"
-          className="mt-2 inline-flex min-h-9 items-center gap-1 rounded-full bg-[var(--color-surface-mint)] px-3 text-[11.5px] font-bold text-[var(--color-primary)] hover:bg-[var(--color-highlight)]"
-        >
-          Mở cuộc trò chuyện
-          <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
-        </button>
-      </div>
+      {/* Real clickable chat session list */}
+      <ChatSessionList
+        chat={chat}
+        onSelectSession={() => {
+          userReturnedToLandingRef.current = false;
+          setViewMode('active');
+        }}
+      />
 
-      <div className="mt-auto pt-4 space-y-2.5">
-        <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-chart-background)] p-3.5 space-y-2">
+      <div className="mt-3 pt-3 border-t border-[var(--color-border)]/70 space-y-2">
+        <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-chart-background)] p-3 space-y-1.5">
           <div className="flex items-center justify-between text-[11.5px]">
             <span className="font-bold text-[var(--color-primary)] flex items-center gap-1.5">
-              <span className="material-symbols-outlined text-[16px]">psychology</span>
+              <span className="material-symbols-outlined text-[15px]">psychology</span>
               Ngữ cảnh check-in
             </span>
             <button
               onClick={onOpenSettings}
               type="button"
-              className="text-[11px] font-bold text-[var(--color-primary)] hover:underline"
+              className="text-[11px] font-bold text-[var(--color-primary)] hover:underline cursor-pointer"
             >
               Tùy chỉnh
             </button>
           </div>
-          <p className="text-[12px] text-[var(--color-text-secondary)] tabular-nums">
+          <p className="text-[11.5px] text-[var(--color-text-secondary)] tabular-nums">
             {allowCheckinPersonalize
               ? `Tâm trạng ${checkIn.mood}/10 · Stress ${checkIn.stress}/10`
-              : 'Đã tắt chia sẻ dữ liệu check-in cho AI'}
+              : 'Đã tắt chia sẻ dữ liệu check-in'}
           </p>
         </div>
 
         <button
           onClick={() => {
+            userReturnedToLandingRef.current = false;
             setViewMode('active');
             setManualScreeningOpen(true);
           }}
           type="button"
-          className="w-full rounded-2xl border border-[var(--color-border)] bg-white px-3.5 py-2.5 text-left text-[12px] font-semibold text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)]/50 flex items-center justify-between transition"
+          className="w-full min-h-[40px] rounded-2xl border border-[var(--color-border)] bg-white px-3 py-2 text-left text-[12px] font-semibold text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)]/50 flex items-center justify-between transition cursor-pointer"
         >
           <span className="flex items-center gap-2">
             <span className="material-symbols-outlined text-[17px] text-[var(--color-primary)]">
@@ -573,21 +608,214 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
         </button>
 
         <button
-          onClick={() => setShowPrivacySheet(true)}
+          onClick={() => setShowQuickTools(true)}
           type="button"
-          className="w-full rounded-2xl border border-[var(--color-border)] bg-white px-3.5 py-2.5 text-left text-[12px] font-semibold text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)]/50 flex items-center justify-between transition"
+          className="w-full min-h-[40px] rounded-2xl border border-[var(--color-border)] bg-white px-3 py-2 text-left text-[12px] font-semibold text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)]/50 flex items-center justify-between transition cursor-pointer"
         >
           <span className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-[17px] text-[var(--color-primary)]">
-              verified_user
+            <span className="material-symbols-outlined text-[17px] text-[#E78A45]">
+              self_improvement
             </span>
-            Quyền riêng tư AI
+            Công cụ thư giãn
           </span>
           <span className="material-symbols-outlined text-[16px]">chevron_right</span>
         </button>
       </div>
     </aside>
   );
+
+  const renderSessionDrawer = () =>
+    showSessionDrawer && (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="session-drawer-title"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) setShowSessionDrawer(false);
+        }}
+        className="lg:hidden fixed inset-0 z-50 bg-[#173E30]/40 backdrop-blur-xs flex justify-start animate-fade-in"
+      >
+        <div className="w-[84%] max-w-[320px] h-full bg-[var(--color-surface)] border-r border-[var(--color-border)] p-4 flex flex-col shadow-2xl">
+          <div className="flex items-center justify-between pb-3 mb-3 border-b border-[var(--color-border)]">
+            <h2 id="session-drawer-title" className="text-[15px] font-bold text-[var(--color-primary)]">
+              Cuộc trò chuyện
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowSessionDrawer(false)}
+              aria-label="Đóng danh sách trò chuyện"
+              className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-mint)] cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[20px]">close</span>
+            </button>
+          </div>
+          <ChatSessionList
+            chat={chat}
+            onSelectSession={() => {
+              setShowSessionDrawer(false);
+              userReturnedToLandingRef.current = false;
+              setViewMode('active');
+            }}
+          />
+        </div>
+      </div>
+    );
+
+  const renderQuickToolsModal = () =>
+    showQuickTools && (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="quick-tools-title"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) setShowQuickTools(false);
+        }}
+        className="fixed inset-0 z-50 bg-[#173E30]/40 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 animate-fade-in"
+      >
+        <div className="ui-dialog w-full max-w-[460px] bg-[var(--color-surface)] rounded-3xl p-5 border border-[var(--color-border)] shadow-xl space-y-4 max-h-[88dvh] overflow-y-auto">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="material-symbols-outlined text-[#E78A45] text-[22px]">
+                self_improvement
+              </span>
+              <h2 id="quick-tools-title" className="font-bold text-[16px] text-[var(--color-primary)]">
+                Công cụ thư giãn &amp; gợi ý nhanh
+              </h2>
+            </div>
+            <button
+              onClick={() => setShowQuickTools(false)}
+              aria-label="Đóng công cụ thư giãn"
+              className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-mint)] transition-colors cursor-pointer"
+              type="button"
+            >
+              <span className="material-symbols-outlined text-[20px]">close</span>
+            </button>
+          </div>
+
+          {/* Suggestions Checklist */}
+          <div className="bg-white rounded-[20px] border border-[var(--color-border)] p-4">
+            <button
+              onClick={() => setSuggestionsOpen(!suggestionsOpen)}
+              type="button"
+              aria-expanded={suggestionsOpen}
+              className="w-full flex items-center justify-between text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-full bg-[var(--color-surface-mint)] flex items-center justify-center text-[var(--color-primary)]">
+                  <span className="material-symbols-outlined text-[18px]">event_available</span>
+                </div>
+                <h3 className="font-bold text-[15px] text-[var(--color-primary)]">
+                  Gợi ý nạp lại năng lượng
+                </h3>
+              </div>
+              <span
+                className={`material-symbols-outlined text-[20px] text-[var(--color-text-secondary)] transition-transform duration-200 ${
+                  suggestionsOpen ? 'rotate-180' : ''
+                }`}
+              >
+                expand_more
+              </span>
+            </button>
+
+            {suggestionsOpen && (
+              <div className="mt-3 space-y-2 pt-2 border-t border-[var(--color-chart-background)]">
+                {[
+                  'Chia nhỏ nhiệm vụ theo từng ngày',
+                  'Ưu tiên 2–3 việc quan trọng nhất',
+                  'Dành thời gian nghỉ ngắn để nạp lại năng lượng',
+                ].map((itemText, idx) => {
+                  const isChecked = Boolean(checkedSuggestions[idx]);
+                  return (
+                    <button
+                      key={idx}
+                      role="checkbox"
+                      aria-checked={isChecked}
+                      onClick={() => toggleSuggestion(idx)}
+                      type="button"
+                      className="w-full min-h-[36px] flex items-start gap-3 py-1 text-left cursor-pointer group"
+                    >
+                      <div
+                        className={`w-5 h-5 rounded-[6px] border flex items-center justify-center shrink-0 mt-0.5 transition-all ${
+                          isChecked
+                            ? 'bg-[var(--color-primary)] border-[var(--color-primary)] text-white'
+                            : 'border-[var(--color-border)] bg-white group-hover:border-[var(--color-primary)]'
+                        }`}
+                      >
+                        {isChecked && (
+                          <span className="material-symbols-outlined text-[15px] font-bold">
+                            check
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className={`text-[13.5px] leading-snug transition-colors ${
+                          isChecked
+                            ? 'line-through text-[#8C9E92]'
+                            : 'text-[var(--color-text-primary)]'
+                        }`}
+                      >
+                        {itemText}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 3-Minute Relaxation Chime Card */}
+          <div
+            className="rounded-[20px] p-4 border border-[#F3DAC5] flex items-center justify-between gap-3"
+            style={{
+              background: 'linear-gradient(135deg, #FEF5EC 0%, #FBE7D4 100%)',
+            }}
+          >
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2 text-[#E26D4D]">
+                <span className="material-symbols-outlined text-[18px]">favorite_border</span>
+                <h3 className="font-bold text-[15px] text-[#A64627]">Nhịp thở 3 phút</h3>
+              </div>
+
+              <p className="text-[13px] text-[var(--color-text-secondary)] mt-1 leading-relaxed">
+                Nghe âm chuông dịu nhẹ và thả lỏng vai trong 3 phút.
+              </p>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  onClick={toggleRelaxAudio}
+                  type="button"
+                  aria-pressed={isRelaxPlaying}
+                  className="min-h-[40px] px-4 rounded-full bg-white/95 hover:bg-white text-[var(--color-primary)] font-bold text-[13px] border border-[#E7C7AE] flex items-center gap-2 shadow-2xs active:scale-95 transition-all cursor-pointer tabular-nums"
+                >
+                  <span
+                    className="material-symbols-outlined text-[18px]"
+                    style={{ fontVariationSettings: "'FILL' 1" }}
+                  >
+                    {isRelaxPlaying ? 'pause' : 'play_arrow'}
+                  </span>
+                  <span>{formatTime(relaxRemainingSecs)}</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setShowQuickTools(false);
+                    onOpenBreathing();
+                  }}
+                  type="button"
+                  className="min-h-[40px] text-[12.5px] text-[#A64627] hover:underline font-semibold px-2 cursor-pointer"
+                >
+                  Mở bài tập thở 4-7-8 →
+                </button>
+              </div>
+            </div>
+
+            <div className="shrink-0">
+              <MochiHeadphones className="w-20 h-20" />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
 
   const renderInsightCard = (insightData: NonNullable<ChatMessage['insightData']>) => (
     <div className="mt-2.5 rounded-2xl bg-[#FAF7EE] border border-[#DCE6D5] p-3.5 space-y-3">
@@ -632,7 +860,10 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
               const barH = Math.max(14, Math.min(100, d.val * 10));
               const isHigh = d.val >= 7;
               return (
-                <div key={`${d.day}-${idx}`} className="flex-1 flex flex-col items-center gap-1 h-full justify-end">
+                <div
+                  key={`${d.day}-${idx}`}
+                  className="flex-1 flex flex-col items-center gap-1 h-full justify-end"
+                >
                   <div
                     className={`w-full max-w-[22px] rounded-t-md ${
                       isHigh ? 'bg-[#E78A45]' : 'bg-[#1F5C43]/80'
@@ -687,27 +918,31 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
 
   const renderChatInputBar = () => (
     <div className="sticky bottom-0 z-30 px-3.5 md:px-6 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-[var(--color-background)]/95 backdrop-blur-md border-t border-[var(--color-border)]">
-      {/* Quick Topic Chips (1-tap conversation starters) */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-2 md:max-w-3xl md:mx-auto">
-        {QUICK_TOPIC_CHIPS.map((chip) => (
-          <button
-            key={chip.id}
-            type="button"
-            disabled={isStreaming}
-            onClick={() => handleQuickChipClick(chip)}
-            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FFFCF7] hover:bg-[#E7F1DF] border border-[#DCE5D8] text-[12px] font-semibold text-[#1F5C43] shadow-2xs active:scale-95 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <span className="material-symbols-outlined text-[15px] text-[#E78A45]">
-              {chip.icon}
-            </span>
-            <span>{chip.label}</span>
-          </button>
-        ))}
-      </div>
+      <ChatPendingBanner chat={chat} />
+
+      {/* Show 1-tap starter chips only before conversation begins to avoid mid-chat clutter/mis-taps */}
+      {messages.length === 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-2 md:max-w-3xl md:mx-auto">
+          {QUICK_TOPIC_CHIPS.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              disabled={isStreaming}
+              onClick={() => handleQuickChipClick(chip)}
+              className="shrink-0 min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FFFCF7] hover:bg-[#E7F1DF] border border-[#DCE5D8] text-[12px] font-semibold text-[#1F5C43] shadow-2xs active:scale-95 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <span className="material-symbols-outlined text-[15px] text-[#E78A45]">
+                {chip.icon}
+              </span>
+              <span>{chip.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Live Voice Dictation Status / Gentle Browser Notice */}
       {isListening && (
-        <div className="mb-2 md:max-w-3xl md:mx-auto flex items-center justify-between gap-2 rounded-full bg-[#FFF0E1] border border-[#F0CFAF] px-3.5 py-1 text-[11.5px] font-semibold text-[#A7683F] animate-fade-in">
+        <div className="mb-2 md:max-w-3xl md:mx-auto flex items-center justify-between gap-2 rounded-full bg-[#FFF0E1] border border-[#F0CFAF] px-3.5 py-1.5 text-[11.5px] font-semibold text-[#A7683F] animate-fade-in">
           <span className="inline-flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-[#E78A45] animate-ping" />
             <span>Đang lắng nghe giọng nói của bạn... (Tiếng Việt)</span>
@@ -715,7 +950,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
           <button
             type="button"
             onClick={toggleVoiceRecognition}
-            className="text-[11px] font-bold text-[#1F5C43] underline cursor-pointer"
+            className="text-[11.5px] font-bold text-[#1F5C43] underline cursor-pointer px-1"
           >
             Dừng
           </button>
@@ -723,7 +958,10 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
       )}
 
       {!isListening && voiceNotice && (
-        <div className="mb-2 md:max-w-3xl md:mx-auto flex items-center justify-between gap-2 rounded-2xl bg-[#FFF8EF] border border-[#EBD4B9] px-3.5 py-1.5 text-[11.5px] text-[#756455] animate-fade-in">
+        <div
+          role="status"
+          className="mb-2 md:max-w-3xl md:mx-auto flex items-center justify-between gap-2 rounded-2xl bg-[#FFF8EF] border border-[#EBD4B9] px-3.5 py-1.5 text-[11.5px] text-[#756455] animate-fade-in"
+        >
           <span className="inline-flex items-center gap-1.5">
             <span className="material-symbols-outlined text-[15px] text-[#E78A45]">info</span>
             <span>{voiceNotice}</span>
@@ -732,7 +970,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
             type="button"
             onClick={() => setVoiceNotice(null)}
             aria-label="Đóng thông báo"
-            className="text-[#756455] hover:text-[var(--color-primary)] cursor-pointer"
+            className="w-7 h-7 rounded-full flex items-center justify-center text-[#756455] hover:text-[var(--color-primary)] cursor-pointer shrink-0"
           >
             <span className="material-symbols-outlined text-[15px]">close</span>
           </button>
@@ -742,52 +980,57 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
       <div className="flex items-end gap-2 md:max-w-3xl md:mx-auto">
         <button
           onClick={() => {
-            if (viewMode === 'landing') setViewMode('active');
+            if (viewMode === 'landing') {
+              userReturnedToLandingRef.current = false;
+              setViewMode('active');
+            }
             setManualScreeningOpen((prev) => !prev);
           }}
           type="button"
-          className="w-10 h-10 mb-1 rounded-full bg-white border border-[var(--color-border)] flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] active:scale-95 transition-all shrink-0 shadow-xs cursor-pointer"
-          aria-label="Mở rà soát cảm xúc nhanh"
-          title="Rà soát cảm xúc nhanh (PHQ-2 / GAD-2)"
+          className="w-11 h-11 mb-0.5 rounded-full bg-white border border-[var(--color-border)] flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)]/60 active:scale-95 transition-all shrink-0 shadow-xs cursor-pointer"
+          aria-label="Mở rà soát cảm xúc nhanh 30 giây"
+          title="Rà soát cảm xúc nhanh 30 giây"
         >
           <span className="material-symbols-outlined text-[20px]">psychology_alt</span>
         </button>
 
-        <div className="flex-1 min-h-[48px] bg-white rounded-[24px] border border-[var(--color-border)] px-4 py-2 flex items-end shadow-xs focus-within:border-[var(--color-primary)] focus-within:ring-1 focus-within:ring-[var(--color-primary)] transition-all">
+        <div className="flex-1 min-h-[48px] bg-white rounded-[24px] border border-[var(--color-border)] pl-4 pr-1.5 py-1.5 flex items-end gap-1 shadow-xs focus-within:border-[var(--color-primary)] focus-within:ring-1 focus-within:ring-[var(--color-primary)] transition-all">
           <textarea
             ref={textareaRef}
             rows={1}
+            aria-label="Nhập tin nhắn cho Mochi"
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             onKeyDown={handleKeyDown}
-            className="flex-1 max-h-32 resize-none bg-transparent border-0 py-1 text-[14.5px] leading-6 text-[var(--color-text-primary)] placeholder-[#819486] focus:outline-none focus:ring-0"
-            placeholder="Nhập tin nhắn hoặc chạm Micro để nói... (Enter để gửi)"
+            className="flex-1 max-h-32 resize-none bg-transparent border-0 py-1.5 text-[14.5px] leading-6 text-[var(--color-text-primary)] placeholder-[#819486] focus:outline-none focus:ring-0"
+            placeholder="Nhập tin nhắn hoặc chạm Micro để nói…"
           />
           <button
             onClick={toggleVoiceRecognition}
             aria-label={isListening ? 'Dừng thu âm giọng nói' : 'Thu âm giọng nói tiếng Việt'}
             aria-pressed={isListening}
             title={isListening ? 'Chạm để dừng thu âm' : 'Nói tiếng Việt cùng Mochi'}
-            className={`w-8 h-8 mb-0.5 rounded-full flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+            className={`w-10 h-10 rounded-full flex items-center justify-center transition-all cursor-pointer shrink-0 ${
               isListening
                 ? 'bg-[#FFF0E1] text-[#E78A45] ring-4 ring-[#E78A45]/25 animate-pulse'
                 : 'text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)]/60 active:scale-95'
             }`}
             type="button"
           >
-            <span className={`material-symbols-outlined text-[19px] ${isListening ? 'filled' : ''}`}>
+            <span className={`material-symbols-outlined text-[20px] ${isListening ? 'filled' : ''}`}>
               mic
             </span>
           </button>
         </div>
 
-        <button
-          onClick={handleSend}
+        <LoadingButton
+          loading={isStreaming}
+          onClick={() => void handleSend()}
           disabled={!inputText.trim() || isStreaming}
           aria-label="Gửi tin nhắn"
           className={`w-[48px] h-[48px] rounded-full flex items-center justify-center shadow-xs shrink-0 transition-all cursor-pointer ${
             inputText.trim() && !isStreaming
-              ? 'bg-[var(--color-primary)] hover:bg-[var(--color-primary)] active:scale-95 text-white'
+              ? 'bg-[var(--color-primary)] hover:bg-[#174834] active:scale-95 text-white'
               : 'bg-[#D6DFD4] text-[#869A8B] cursor-not-allowed'
           }`}
           type="button"
@@ -795,84 +1038,75 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
           <span className="material-symbols-outlined text-[20px] -rotate-45 -translate-y-0.5 translate-x-0.5">
             send
           </span>
-        </button>
+        </LoadingButton>
       </div>
 
-      {/* Compact Medical Disclaimer & Synchronized Emergency Hotlines Bar */}
-      <div className="mt-1.5 md:max-w-3xl md:mx-auto flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--color-text-secondary)] text-center leading-tight">
+      {/* Compact Disclaimer & Easy-to-Tap Safety Access */}
+      <div className="mt-1.5 md:max-w-3xl md:mx-auto flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--color-text-secondary)] text-center leading-tight">
         <span>Mochi là trợ lý đồng hành tinh thần, không thay thế chẩn đoán y khoa.</span>
-        <span className="inline-flex flex-wrap items-center gap-1.5 font-semibold text-[var(--color-primary)]">
-          <span>Khẩn cấp:</span>
-          <a href="tel:115" className="underline hover:opacity-80">115</a>
-          <span>·</span>
-          <a href="tel:111" className="underline hover:opacity-80">111</a>
-          <span>·</span>
-          <a href="tel:0963061414" className="underline hover:opacity-80">096 306 1414</a>
-          <span>·</span>
-          <a href="tel:19001267" className="underline hover:opacity-80">1900 1267</a>
-          {onOpenCrisisDrawer && (
-            <>
-              <span>·</span>
-              <button
-                type="button"
-                onClick={onOpenCrisisDrawer}
-                className="text-[#A7683F] hover:text-[var(--color-primary)] font-bold underline cursor-pointer"
-              >
-                Phao an toàn
-              </button>
-            </>
-          )}
-        </span>
+        {onOpenCrisisDrawer ? (
+          <button
+            type="button"
+            onClick={onOpenCrisisDrawer}
+            className="inline-flex items-center gap-1 rounded-full bg-[#FFF0E1] hover:bg-[#FFE3CC] border border-[#ECC5A8] px-2.5 py-0.5 text-[11px] font-bold text-[#9E472A] transition-colors cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[13px]">shield_with_heart</span>
+            <span>Phao An Toàn &amp; Hotline 24/7</span>
+          </button>
+        ) : (
+          <a href="tel:115" className="font-semibold text-[var(--color-primary)] underline">
+            Khẩn cấp: 115 · 111
+          </a>
+        )}
       </div>
     </div>
   );
 
   const renderPrivacyModal = () =>
     showPrivacySheet && (
-      <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 animate-fade-in">
-        <div className="w-full max-w-[390px] md:max-w-[440px] bg-[var(--color-surface)] rounded-3xl p-5 border border-[var(--color-border)] shadow-xl space-y-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="privacy-modal-title"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) setShowPrivacySheet(false);
+        }}
+        className="fixed inset-0 z-50 bg-[#173E30]/40 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 animate-fade-in"
+      >
+        <div className="ui-dialog w-full max-w-[390px] md:max-w-[440px] bg-[var(--color-surface)] rounded-3xl p-5 border border-[var(--color-border)] shadow-xl space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <span className="material-symbols-outlined text-[var(--color-primary)] text-[22px]">
                 verified_user
               </span>
-              <h3 className="font-bold text-[16px] text-[var(--color-primary)]">
+              <h2 id="privacy-modal-title" className="font-bold text-[16px] text-[var(--color-primary)]">
                 Bảo mật &amp; Quyền riêng tư
-              </h3>
+              </h2>
             </div>
             <button
               onClick={() => setShowPrivacySheet(false)}
-              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-mint)] transition-colors"
+              aria-label="Đóng hộp thoại bảo mật"
+              className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-mint)] transition-colors cursor-pointer"
               type="button"
             >
               <span className="material-symbols-outlined text-[20px]">close</span>
             </button>
           </div>
 
-          <p className="text-[13px] text-[var(--color-text-secondary)] leading-relaxed">
-            Dữ liệu nhạy cảm được bảo vệ bằng chuẩn mã hóa AES-256-GCM và kiểm duyệt đầu ra 4 tầng an toàn. Bạn toàn quyền bật/tắt việc Mochi sử dụng dữ liệu Check-in bất cứ lúc nào.
+          <p className="text-[13.5px] text-[var(--color-text-secondary)] leading-relaxed">
+            Nhật ký và hội thoại được lưu bảo mật trong tài khoản của bạn. Phản hồi AI chỉ mang tính hỗ trợ tinh thần và có thể có sai sót. Bạn toàn quyền bật/tắt việc Mochi tham khảo dữ liệu Check-in bất cứ lúc nào.
           </p>
 
-          <div className="space-y-2 pt-1">
+          <div className="pt-1">
             <button
               onClick={() => {
                 setShowPrivacySheet(false);
                 onOpenSettings();
               }}
-              className="w-full h-11 rounded-full bg-[var(--color-primary)] text-white font-bold text-[13.5px] flex items-center justify-center gap-2 hover:bg-[var(--color-primary)] transition-all"
+              className="w-full h-11 rounded-full bg-[var(--color-primary)] hover:bg-[#174834] text-white font-bold text-[13.5px] flex items-center justify-center gap-2 transition-colors cursor-pointer"
               type="button"
             >
               Mở Cài đặt quyền riêng tư
-            </button>
-            <button
-              onClick={() => {
-                setShowPrivacySheet(false);
-                onOpenBreathing();
-              }}
-              className="w-full h-11 rounded-full bg-[var(--color-surface-mint)] text-[var(--color-primary)] font-bold text-[13.5px] flex items-center justify-center gap-2 hover:brightness-95 transition-all"
-              type="button"
-            >
-              Thực hành thở 4-7-8 ngay
             </button>
           </div>
         </div>
@@ -884,19 +1118,19 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
   // =========================================================================
   if (viewMode === 'landing') {
     return (
-      <div className="flex-1 flex flex-col md:flex-row md:h-screen md:overflow-hidden bg-[var(--color-background)] text-[var(--color-text-primary)] min-h-screen relative pb-20 md:pb-0 select-none font-sans">
+      <div className="flex-1 flex flex-col md:flex-row md:h-screen md:overflow-hidden bg-[var(--color-background)] text-[var(--color-text-primary)] min-h-screen relative pb-20 md:pb-0 font-sans">
         {renderDesktopSidebar()}
 
         <div className="flex-1 flex flex-col min-w-0 md:h-screen">
-          <header className="px-5 pt-3 pb-2 flex md:hidden items-center justify-between shrink-0">
+          <header className="px-4 pt-3 pb-2 flex md:hidden items-center justify-between shrink-0">
             <button
-              onClick={onOpenSettings}
+              onClick={() => setShowSessionDrawer(true)}
               type="button"
-              className="w-10 h-10 rounded-full bg-white/80 border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary)] hover:bg-white active:scale-95 transition-all shadow-xs"
-              aria-label="Hồ sơ người dùng"
-              title="Cài đặt & Tài khoản"
+              className="w-10 h-10 rounded-full bg-white/85 border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary)] hover:bg-white active:scale-95 transition-all shadow-xs cursor-pointer"
+              aria-label="Mở lịch sử trò chuyện"
+              title="Lịch sử trò chuyện"
             >
-              <span className="material-symbols-outlined text-[20px]">person</span>
+              <span className="material-symbols-outlined text-[20px]">history</span>
             </button>
 
             <MindCareBrandLogo size={22} />
@@ -908,11 +1142,13 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                   : setShowPrivacySheet(true)
               }
               type="button"
-              className="w-10 h-10 rounded-full bg-white/80 border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary)] hover:bg-white active:scale-95 transition-all shadow-xs relative"
-              aria-label="Trạng thái bảo vệ"
+              className="w-10 h-10 rounded-full bg-white/85 border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary)] hover:bg-white active:scale-95 transition-all shadow-xs relative cursor-pointer"
+              aria-label="Trạng thái bảo vệ & quyền riêng tư"
             >
               <span className="material-symbols-outlined text-[20px]">shield_with_heart</span>
-              <span className={`w-2 h-2 rounded-full ${tierBadge.dotCls} absolute top-2.5 right-2.5 ring-2 ring-white`} />
+              <span
+                className={`w-2 h-2 rounded-full ${tierBadge.dotCls} absolute top-2.5 right-2.5 ring-2 ring-white`}
+              />
             </button>
           </header>
 
@@ -920,9 +1156,9 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
             <div className="flex items-center gap-3">
               <SproutAvatar size={38} showOnline={aiEngineOnline} />
               <div>
-                <h1 className="text-[15.5px] font-bold text-[var(--color-primary)]">
+                <p className="text-[15.5px] font-bold text-[var(--color-primary)]">
                   MindCare AI · Mochi
-                </h1>
+                </p>
                 <p className="text-[11.5px] text-[var(--color-text-secondary)] flex items-center gap-1.5">
                   <span className={`w-1.5 h-1.5 rounded-full ${aiEngineDotCls}`} />
                   <span>{aiEngineStatusLabel} · Không gian riêng tư</span>
@@ -933,7 +1169,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
               <button
                 onClick={() => onOpenCrisisDrawer?.()}
                 type="button"
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11.5px] font-bold transition cursor-pointer ${tierBadge.pillCls}`}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11.5px] font-bold transition cursor-pointer ${tierBadge.pillCls}`}
               >
                 <span className={`w-2 h-2 rounded-full ${tierBadge.dotCls}`} />
                 <span>{tierBadge.label}</span>
@@ -941,7 +1177,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
               <button
                 onClick={() => setShowPrivacySheet(true)}
                 type="button"
-                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)]"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)] cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[16px]">verified_user</span>
                 Bảo mật
@@ -961,7 +1197,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                 </h1>
                 <p className="text-[14.5px] md:text-[15.5px] text-[var(--color-text-secondary)] mt-2 leading-relaxed max-w-[340px] md:max-w-md mx-auto font-normal">
                   Chia sẻ cảm xúc, suy nghĩ và những điều đang làm bạn bận lòng. Mochi luôn ở đây lắng
-                  nghe bạn. 💚
+                  nghe bạn.
                 </p>
               </div>
 
@@ -969,7 +1205,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                 <button
                   onClick={openCurrentChat}
                   type="button"
-                  className="w-full h-[52px] bg-[var(--color-primary)] hover:bg-[var(--color-primary)] active:scale-[0.98] text-white rounded-full flex items-center justify-center gap-2.5 shadow-[0_4px_16px_rgba(40,92,61,0.22)] transition-all cursor-pointer font-semibold text-[15.5px]"
+                  className="w-full h-[52px] bg-[var(--color-primary)] hover:bg-[#174834] active:scale-[0.98] text-white rounded-full flex items-center justify-center gap-2.5 shadow-[0_4px_16px_rgba(40,92,61,0.22)] transition-all cursor-pointer font-semibold text-[15.5px]"
                 >
                   <span className="material-symbols-outlined text-[20px]">chat_bubble_outline</span>
                   <span>{messages.length > 0 ? 'Tiếp tục trò chuyện' : 'Bắt đầu trò chuyện'}</span>
@@ -980,10 +1216,10 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                   <button
                     onClick={onOpenCrisisDrawer}
                     type="button"
-                    className="w-full h-11 rounded-full bg-[#FFF0E1] border border-[#EBC5A6] text-[#9E472A] font-bold text-[13.5px] flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full h-11 rounded-full bg-[#FFF0E1] hover:bg-[#FFE3CC] border border-[#EBC5A6] text-[#9E472A] font-bold text-[13.5px] flex items-center justify-center gap-2 cursor-pointer transition-colors"
                   >
                     <span className="material-symbols-outlined text-[18px]">spa</span>
-                    <span>Mở Phao An Toàn &amp; Đường dây nóng 1-chạm</span>
+                    <span>Mở Phao An Toàn &amp; Đường dây nóng 1 chạm</span>
                   </button>
                 )}
 
@@ -995,7 +1231,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                       type="button"
                       disabled={isStreaming}
                       onClick={() => handleQuickChipClick(chip)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#FFFCF7] hover:bg-[#E7F1DF] border border-[#DCE5D8] text-[11.5px] font-semibold text-[#1F5C43] shadow-2xs active:scale-95 transition-all cursor-pointer"
+                      className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#FFFCF7] hover:bg-[#E7F1DF] border border-[#DCE5D8] text-[12px] font-semibold text-[#1F5C43] shadow-2xs active:scale-95 transition-all cursor-pointer"
                     >
                       <span className="material-symbols-outlined text-[14px] text-[#E78A45]">
                         {chip.icon}
@@ -1005,52 +1241,59 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                   ))}
                 </div>
               </div>
-
-              <div className="mt-7 lg:hidden rounded-2xl border border-[var(--color-border)] bg-white/80 px-4 py-3 text-center">
-                <p className="text-[12px] leading-relaxed text-[var(--color-text-secondary)]">
-                  Lịch sử cuộc trò chuyện riêng chưa khả dụng. Tin nhắn hiện tại được lưu trên thiết bị này.
-                </p>
-              </div>
             </div>
           </div>
 
           <div className="hidden md:block">{renderChatInputBar()}</div>
         </div>
 
+        {renderSessionDrawer()}
+        {renderQuickToolsModal()}
         {renderPrivacyModal()}
       </div>
     );
   }
 
   // =========================================================================
-  // ACTIVE CHAT SCREEN (SSE Real-Time + WHO/CBT Insights + Adaptive Screening)
+  // Active chat with persisted JSON responses and reconciliation.
   // =========================================================================
   return (
-    <div className="flex-1 flex flex-col md:flex-row md:h-screen md:overflow-hidden bg-[var(--color-background)] text-[var(--color-text-primary)] min-h-[100dvh] relative select-none font-sans">
+    <div className="flex-1 flex flex-col md:flex-row md:h-screen md:overflow-hidden bg-[var(--color-background)] text-[var(--color-text-primary)] min-h-[100dvh] relative font-sans">
       {renderDesktopSidebar()}
 
       <div className="flex-1 flex flex-col min-w-0 md:h-screen">
         {/* 1. CHAT HEADER */}
-        <header className="sticky top-0 z-30 bg-[var(--color-background)]/95 backdrop-blur-md px-4 md:px-6 pt-3 pb-2 border-b border-[var(--color-border)]">
+        <header className="sticky top-0 z-30 bg-[var(--color-background)]/95 backdrop-blur-md px-3.5 md:px-6 pt-3 pb-2 border-b border-[var(--color-border)]">
           <div className="flex items-center justify-between gap-2 md:max-w-3xl md:mx-auto">
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 onClick={() => {
+                  userReturnedToLandingRef.current = true;
                   setViewMode('landing');
                   onBack?.();
                 }}
                 type="button"
-                className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)] active:scale-95 transition-all shrink-0"
-                aria-label="Quay lại"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)] active:scale-95 transition-all shrink-0 cursor-pointer"
+                aria-label="Quay lại màn hình chào"
               >
                 <span className="material-symbols-outlined text-[24px]">chevron_left</span>
               </button>
 
-              <SproutAvatar size={40} showOnline={aiEngineOnline} />
+              <button
+                onClick={() => setShowSessionDrawer(true)}
+                type="button"
+                className="lg:hidden w-10 h-10 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-mint)] hover:text-[var(--color-primary)] active:scale-95 transition-all shrink-0 cursor-pointer"
+                aria-label="Mở lịch sử trò chuyện"
+                title="Lịch sử trò chuyện"
+              >
+                <span className="material-symbols-outlined text-[20px]">history</span>
+              </button>
+
+              <SproutAvatar size={38} showOnline={aiEngineOnline} />
 
               <div className="flex flex-col min-w-0">
-                <span className="text-[15.5px] font-bold text-[var(--color-primary)] tracking-tight leading-tight truncate">
-                  MindCare AI · Mochi
+                <span className="text-[15px] font-bold text-[var(--color-primary)] tracking-tight leading-tight truncate">
+                  {chat.active?.title || 'MindCare AI · Mochi'}
                 </span>
                 <span className="text-[11.5px] text-[var(--color-text-secondary)] font-medium flex items-center gap-1.5 mt-0.5">
                   <span
@@ -1059,14 +1302,14 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                     }`}
                   />
                   <span className="truncate">
-                    {isStreaming ? 'Đang phản hồi trực tiếp...' : aiEngineStatusLabel}
+                    {isStreaming ? 'Mochi đang trả lời…' : aiEngineStatusLabel}
                   </span>
                 </span>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {/* Subtle Safety Protection Tier Badge */}
+            <div className="flex items-center gap-1 shrink-0">
+              {/* Safety Protection Badge */}
               <button
                 type="button"
                 onClick={() =>
@@ -1075,20 +1318,17 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                     : setManualScreeningOpen((prev) => !prev)
                 }
                 title="Chạm để mở Phao An Toàn hoặc Rà soát cảm xúc"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold transition-all active:scale-95 cursor-pointer ${tierBadge.pillCls}`}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-[11px] font-bold transition-all active:scale-95 cursor-pointer ${tierBadge.pillCls}`}
               >
                 <span className={`w-1.5 h-1.5 rounded-full ${tierBadge.dotCls}`} />
                 <span>{tierBadge.label}</span>
               </button>
 
-              <button
-                onClick={() => setShowPrivacySheet(true)}
-                type="button"
-                className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-mint)] active:scale-95 transition-all"
-                aria-label="Tùy chọn bảo mật"
-              >
-                <span className="material-symbols-outlined text-[20px]">more_vert</span>
-              </button>
+              <ChatSessionMenu
+                chat={chat}
+                onOpenPrivacy={() => setShowPrivacySheet(true)}
+                onOpenTools={() => setShowQuickTools(true)}
+              />
             </div>
           </div>
 
@@ -1108,7 +1348,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                   <span className="material-symbols-outlined text-[18px]">spa</span>
                   <span>
                     {currentTier === 'L4'
-                      ? 'Bạn không một mình — Chế độ Sơ cứu Tâm lý WHO PFA luôn sẵn sàng bên bạn.'
+                      ? 'Bạn không một mình — Không gian hỗ trợ luôn sẵn sàng bên bạn.'
                       : currentTier === 'L3'
                         ? 'Mochi nhận thấy bạn đang chịu nhiều áp lực. Hãy mở Phao An Toàn hoặc thở chậm nhé.'
                         : 'Cần một nhịp nghỉ ngắn? Bạn có thể thở 4-7-8 hoặc rà soát cảm xúc 30 giây.'}
@@ -1119,7 +1359,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                     <button
                       type="button"
                       onClick={onOpenCrisisDrawer}
-                      className="h-8 px-3 rounded-full bg-[#1F5C43] text-white text-[11.5px] font-bold flex items-center gap-1 shadow-2xs active:scale-95 cursor-pointer"
+                      className="min-h-[34px] px-3 rounded-full bg-[#1F5C43] hover:bg-[#174834] text-white text-[11.5px] font-bold flex items-center gap-1 shadow-2xs active:scale-95 cursor-pointer"
                     >
                       <span className="material-symbols-outlined text-[15px]">shield_with_heart</span>
                       <span>Phao An Toàn</span>
@@ -1128,7 +1368,7 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                   <button
                     type="button"
                     onClick={onOpenBreathing}
-                    className="h-8 px-3 rounded-full bg-white/90 border border-[#D7C8B5] text-[#1F5C43] text-[11.5px] font-bold cursor-pointer"
+                    className="min-h-[34px] px-3 rounded-full bg-white/90 hover:bg-white border border-[#D7C8B5] text-[#1F5C43] text-[11.5px] font-bold cursor-pointer"
                   >
                     Thở 4-7-8
                   </button>
@@ -1137,10 +1377,10 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
             </div>
           )}
 
-          {/* Check-in Personalization Context Pill (strictly respects consentProfile.allowAiCheckinPersonalize) */}
+          {/* Check-in Personalization Context Pill */}
           {showCheckInContext && (
             <div className="mt-2 md:max-w-3xl md:mx-auto">
-              <div className="bg-[var(--color-surface-mint)] border border-[#D5E6D0] rounded-full px-3.5 py-1.5 flex items-center justify-between text-[var(--color-primary)] shadow-2xs">
+              <div className="bg-[var(--color-surface-mint)] border border-[#D5E6D0] rounded-full pl-3.5 pr-1.5 py-1 flex items-center justify-between text-[var(--color-primary)] shadow-2xs">
                 <div className="flex items-center gap-2 overflow-hidden">
                   <span className="material-symbols-outlined text-[var(--color-primary)] text-[16px] shrink-0">
                     {allowCheckinPersonalize ? 'psychology' : 'visibility_off'}
@@ -1148,24 +1388,24 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                   <p className="text-[12px] font-medium truncate text-[var(--color-primary)]">
                     {allowCheckinPersonalize
                       ? `Đang dùng dữ liệu check-in (Tâm trạng: ${checkIn.mood}/10, Stress: ${checkIn.stress}/10)`
-                      : 'Đã tắt chia sẻ dữ liệu check-in cho AI (Chế độ ẩn ngữ cảnh)'}
+                      : 'Đã tắt chia sẻ dữ liệu check-in cho AI'}
                   </p>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     onClick={onOpenSettings}
                     type="button"
-                    className="text-[11.5px] font-bold text-[var(--color-primary)] hover:underline px-1 cursor-pointer"
+                    className="text-[11.5px] font-bold text-[var(--color-primary)] hover:underline px-1.5 py-1 cursor-pointer"
                   >
                     Tùy chỉnh
                   </button>
                   <button
                     onClick={() => setShowCheckInContext(false)}
                     type="button"
-                    className="w-5 h-5 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-primary)]"
-                    aria-label="Ẩn thông báo"
+                    className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:bg-white/70 hover:text-[var(--color-primary)] cursor-pointer"
+                    aria-label="Ẩn ngữ cảnh check-in"
                   >
-                    <span className="material-symbols-outlined text-[14px]">close</span>
+                    <span className="material-symbols-outlined text-[15px]">close</span>
                   </button>
                 </div>
               </div>
@@ -1176,12 +1416,18 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
         {/* 2. CHAT MESSAGES SCROLL AREA */}
         <section
           aria-label="Nội dung tin nhắn"
+          aria-live="polite"
           className="flex-1 px-4 md:px-6 py-3 md:py-5 overflow-y-auto pb-28 md:pb-10"
         >
           <div className="space-y-4 md:max-w-3xl md:mx-auto">
-            <div className="pt-1 pb-1">
-              <MochiRestingBanner showBooksAndCoffee={false} className="w-full h-36 md:h-40" />
-            </div>
+            {messages.length === 0 && (
+              <div className="pt-2 pb-1 text-center space-y-2">
+                <MochiRestingBanner showBooksAndCoffee={false} className="w-full h-36 md:h-40" />
+                <p className="text-[13px] text-[var(--color-text-secondary)]">
+                  Hôm nay trong lòng bạn thế nào? Bạn có thể bắt đầu bằng một dòng ngắn hoặc chọn gợi ý bên dưới.
+                </p>
+              </div>
+            )}
 
             {/* Message Stream */}
             {messages.map((msg) => {
@@ -1195,10 +1441,17 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                     </div>
                     <div className="flex items-center gap-1 pr-1 text-[11.5px] text-[#788E80] font-medium">
                       <span>{msg.time}</span>
-                      <span className="material-symbols-outlined text-[13px] text-[#3FA76A]">
-                        done_all
+                      <span>
+                        {msg.delivery === 'sending'
+                          ? 'Đang gửi…'
+                          : msg.delivery === 'reconciling'
+                            ? 'Đang đồng bộ…'
+                            : msg.delivery === 'failed'
+                              ? 'Chưa gửi thành công'
+                              : 'Đã lưu'}
                       </span>
                     </div>
+                    {msg.proposal && <ChatProposal message={msg} chat={chat} />}
                   </div>
                 );
               }
@@ -1222,17 +1475,17 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                     >
                       {msg.circuitBreakerActivated && (
                         <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#EFE3D3]">
-                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#9E472A]">
+                          <span className="inline-flex items-center gap-1 text-[11.5px] font-bold text-[#9E472A]">
                             <span className="material-symbols-outlined text-[15px]">
                               shield_with_heart
                             </span>
-                            Sơ cứu Tâm lý WHO PFA
+                            Không gian hỗ trợ
                           </span>
                           {onOpenCrisisDrawer && (
                             <button
                               type="button"
                               onClick={onOpenCrisisDrawer}
-                              className="text-[11px] font-bold text-[#1F5C43] underline cursor-pointer"
+                              className="text-[11.5px] font-bold text-[#1F5C43] underline cursor-pointer"
                             >
                               Mở Phao An Toàn →
                             </button>
@@ -1251,26 +1504,30 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                         </p>
                       )}
 
-                      {/* Restored WHO / CBT & Biometric Insight Card right inside Mochi's Bubble */}
+                      {/* Optional insight payload */}
                       {msg.insightData && renderInsightCard(msg.insightData)}
+                      {msg.status === 'degraded' && (
+                        <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                          Mochi đang phản hồi ở chế độ rút gọn do kết nối tạm thời bận.
+                        </p>
+                      )}
+                      {msg.status === 'safety_override' && (
+                        <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                          Mochi ưu tiên gửi thông tin hỗ trợ an toàn cho bạn.
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pl-1 text-[11.5px] text-[#7A8C7F] font-medium">
                       <span>{msg.time}</span>
-                      {msg.safetyRewritten ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF8EF] border border-[#EBD4B9] px-2 py-0.5 text-[10.5px] font-semibold text-[#A7683F]">
-                          <span className="material-symbols-outlined text-[12px] text-[#E78A45]">
+                      <ChatFeedbackControls message={msg} chat={chat} />
+                      {msg.safetyRewritten && (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[#A7683F]">
+                          <span className="material-symbols-outlined text-[13px] text-[#E78A45]">
                             verified_user
                           </span>
-                          Đã tinh chỉnh ngôn từ an toàn (Layer 4 Verified)
+                          Đã rà soát ngôn từ an toàn
                         </span>
-                      ) : (
-                        msg.outputVerified && (
-                          <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[#1F5C43]/80">
-                            <span className="material-symbols-outlined text-[12px]">verified</span>
-                            Đã kiểm duyệt an toàn
-                          </span>
-                        )
                       )}
                     </div>
                   </div>
@@ -1294,122 +1551,6 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
               />
             )}
 
-            {/* AI SUGGESTIONS & RELAXATION CARDS */}
-            <div className="space-y-3 pt-1 md:grid md:grid-cols-2 md:gap-4 md:space-y-0">
-              <div className="bg-white rounded-[22px] border border-[var(--color-border)] p-4 shadow-[0_2px_12px_rgba(40,92,61,0.03)]">
-                <button
-                  onClick={() => setSuggestionsOpen(!suggestionsOpen)}
-                  type="button"
-                  className="w-full flex items-center justify-between text-left cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-full bg-[var(--color-surface-mint)] flex items-center justify-center text-[var(--color-primary)]">
-                      <span className="material-symbols-outlined text-[18px]">event_available</span>
-                    </div>
-                    <h3 className="font-bold text-[15.5px] text-[var(--color-primary)]">
-                      Gợi ý cho bạn
-                    </h3>
-                  </div>
-                  <span
-                    className={`material-symbols-outlined text-[20px] text-[var(--color-text-secondary)] transition-transform duration-200 ${
-                      suggestionsOpen ? 'rotate-180' : ''
-                    }`}
-                  >
-                    expand_more
-                  </span>
-                </button>
-
-                {suggestionsOpen && (
-                  <div className="mt-3.5 space-y-2.5 pt-1 border-t border-[var(--color-chart-background)]">
-                    {[
-                      'Chia nhỏ nhiệm vụ theo từng ngày',
-                      'Ưu tiên 2–3 việc quan trọng nhất',
-                      'Dành thời gian nghỉ ngắn để nạp lại năng lượng',
-                    ].map((itemText, idx) => {
-                      const isChecked = Boolean(checkedSuggestions[idx]);
-                      return (
-                        <button
-                          key={idx}
-                          onClick={() => toggleSuggestion(idx)}
-                          type="button"
-                          className="w-full flex items-start gap-3 py-1 text-left cursor-pointer group"
-                        >
-                          <div
-                            className={`w-5 h-5 rounded-[6px] border flex items-center justify-center shrink-0 mt-0.5 transition-all ${
-                              isChecked
-                                ? 'bg-[var(--color-primary)] border-[var(--color-primary)] text-white'
-                                : 'border-[var(--color-border)] bg-white group-hover:border-[var(--color-primary)]'
-                            }`}
-                          >
-                            {isChecked && (
-                              <span className="material-symbols-outlined text-[15px] font-bold">
-                                check
-                              </span>
-                            )}
-                          </div>
-                          <span
-                            className={`text-[14px] leading-snug transition-colors ${
-                              isChecked
-                                ? 'line-through text-[#8C9E92]'
-                                : 'text-[var(--color-text-primary)]'
-                            }`}
-                          >
-                            {itemText}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div
-                className="rounded-[22px] p-4 border border-[#F3DAC5] shadow-[0_2px_12px_rgba(246,214,184,0.18)] flex items-center justify-between"
-                style={{
-                  background: 'linear-gradient(135deg, #FEF5EC 0%, #FBE7D4 100%)',
-                }}
-              >
-                <div className="flex-1 pr-3">
-                  <div className="flex items-center gap-2 text-[#E26D4D]">
-                    <span className="material-symbols-outlined text-[18px]">favorite_border</span>
-                    <h3 className="font-bold text-[15.5px] text-[#A64627]">Bài tập thư giãn</h3>
-                  </div>
-
-                  <p className="text-[13px] text-[var(--color-text-secondary)] mt-1 leading-relaxed">
-                    Thử 3 phút hít thở để giảm căng thẳng nhé!
-                  </p>
-
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <button
-                      onClick={toggleRelaxAudio}
-                      type="button"
-                      className="h-9 px-4 rounded-full bg-white/90 hover:bg-white text-[var(--color-primary)] font-bold text-[13px] border border-[#E7C7AE] flex items-center gap-2 shadow-2xs active:scale-95 transition-all cursor-pointer tabular-nums"
-                    >
-                      <span
-                        className="material-symbols-outlined text-[18px]"
-                        style={{ fontVariationSettings: "'FILL' 1" }}
-                      >
-                        {isRelaxPlaying ? 'pause' : 'play_arrow'}
-                      </span>
-                      <span>{formatTime(relaxRemainingSecs)}</span>
-                    </button>
-
-                    <button
-                      onClick={onOpenBreathing}
-                      type="button"
-                      className="text-[12px] text-[#A64627] hover:underline font-semibold px-2 cursor-pointer"
-                    >
-                      Mở bài tập thở →
-                    </button>
-                  </div>
-                </div>
-
-                <div className="shrink-0">
-                  <MochiHeadphones className="w-24 h-22" />
-                </div>
-              </div>
-            </div>
-
             {isStreaming && (!lastMessage || lastMessage.sender === 'user') && (
               <div className="flex items-start gap-2.5 animate-fade-in">
                 <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5">
@@ -1429,6 +1570,8 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
         {renderChatInputBar()}
       </div>
 
+      {renderSessionDrawer()}
+      {renderQuickToolsModal()}
       {renderPrivacyModal()}
     </div>
   );

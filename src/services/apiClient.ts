@@ -1,1793 +1,369 @@
-import {
-  AdaptiveScreeningPrompt,
-  AuditVerifyResult,
-  ChatInsightData,
-  CheckIn,
-  CommunityLetterDTO,
-  ConsentProfile,
-  EscalationEpisodeDTO,
-  HealthStatusDTO,
-  JournalEntry,
-  ModerationResponse,
-  RiskAttributionItem,
-  RiskSnapshot,
-  RiskTier,
-  SafetyPlanData,
-  ScreeningScaleDTO,
-  ScreeningScaleType,
-  ScreeningSubmitResult,
-  StatsOverviewDTO,
-  TrustedContact,
-  WarmSosResult,
-  ChatStreamMetaEvent,
-} from '../types';
-import { INITIAL_CHECKINS, INITIAL_CONTACTS } from '../data/mockData';
+import type { ChatCheckinProposal, ChatFeedback, ChatSessionInfo } from '../types';
+import type { AuditVerifyResult, CheckIn, ChatMessage, ChatStreamMetaEvent, CommunityLetterDTO, ConsentProfile, EscalationEpisodeDTO, HealthStatusDTO, JournalEntry, ModerationResponse, RiskSnapshot, SafetyPlanData, ScreeningScaleDTO, ScreeningScaleType, ScreeningSubmitResult, StatsOverviewDTO, TrustedContact, WarmSosResult } from '../types';
 
-const API_BASE = '/api/v1';
-const CLIENT_ID_KEY = 'mindcare_client_id';
-const DEFAULT_CLIENT_ID = 'stu-demo-minh-nguyen';
-
-const STORAGE_KEYS = {
-  risk: 'mindcare_risk_snapshot_v2',
-  consent: 'mindcare_consent_profile_v2',
-  safetyPlan: 'mindcare_safety_plan_v2',
-  episodes: 'mindcare_escalation_episodes_v2',
-  auditLogs: 'mindcare_audit_logs_v2',
-  contacts: 'mindcare_contacts',
-  checkins: 'mindcare_checkins',
-  journals: 'mindcare_journals',
-};
-
-export function getClientId(): string {
+const API_BASE = (import.meta.env?.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '');
+const SESSION_KEY = 'mindcare_main_session';
+const CHAT_KEY = 'mindcare_main_chat_session';
+const CHAT_PENDING_KEY = 'mindcare_pending_chat';
+export interface PendingChat { sessionId: string; id: string; text: string; followup: boolean; createdAt: string }
+export interface ChatTurn { user_message: MainChatMessage; assistant_message: MainChatMessage; analysis_queued: boolean }
+export type ChatRequestState = { status: 'completed'; result: ChatTurn } | { status: 'pending' | 'stale' | 'not_found'; retry_after_seconds: number };
+export function readPendingChat(): PendingChat | null {
   try {
-    const existing = localStorage.getItem(CLIENT_ID_KEY);
-    if (existing && existing.trim()) {
-      return existing.trim();
-    }
-    localStorage.setItem(CLIENT_ID_KEY, DEFAULT_CLIENT_ID);
-    return DEFAULT_CLIENT_ID;
-  } catch {
-    return DEFAULT_CLIENT_ID;
-  }
-}
-
-export function setClientId(clientId: string): void {
-  try {
-    localStorage.setItem(CLIENT_ID_KEY, clientId.trim() || DEFAULT_CLIENT_ID);
-  } catch {
-    // ignore storage errors
-  }
-}
-
-export const DEFAULT_CONSENT_PROFILE: ConsentProfile = {
-  allowAiCheckinPersonalize: true,
-  allowAiJournalContext: false,
-  allowAutoCrisisSos: false,
-  shareCoarseLocationOnSos: false,
-  sosFeatureEnabled: true,
-};
-
-export const DEFAULT_SAFETY_PLAN: SafetyPlanData = {
-  warningSigns: [
-    'Thức trắng đêm quá 2 ngày liên tiếp và tim đập nhanh',
-    'Cảm giác muốn thu mình, tắt điện thoại và né tránh mọi người',
-    'Suy nghĩ tự trách bản thân dồn dập khi áp lực bài vở tăng cao',
-  ],
-  internalCoping: [
-    'Mở bài tập Hít thở chậm 4-7-8 trên MindCare trong 2 phút',
-    'Uống một cốc nước ấm và rửa mặt bằng nước mát',
-    'Đặt tay lên ngực, đếm 5 vật nhìn thấy quanh phòng (kỹ thuật tiếp đất 5-4-3-2-1)',
-  ],
-  safePlacesAndDistractions: [
-    'Ghế đá dưới hàng cây khuôn viên trường hoặc thư viện tầng 2',
-    'Quán cà phê yên tĩnh quen thuộc gần ký túc xá',
-    'Đi bộ nhẹ 10 phút nghe nhạc không lời',
-  ],
-  trustedPeople: [
-    'Mẹ (Nguyễn Thị Mai) — 0912 ••• 889',
-    'Bạn thân (Hoàng Nam) — 0983 ••• 112',
-  ],
-  professionalContacts: [
-    'Cấp cứu Y tế khẩn cấp: 115',
-    'Tổng đài Quốc gia Bảo vệ & Hỗ trợ khẩn cấp: 111',
-    'Đường dây nóng Ngày Mai (hỗ trợ tâm lý miễn phí): 096 306 1414',
-    'Tổng đài Hỗ trợ Tâm lý & Sức khỏe Tâm thần: 1900 1267',
-  ],
-  safeEnvironmentSteps: [
-    'Cất gọn các vật sắc nhọn hoặc thuốc không cần thiết khỏi bàn học',
-    'Mở cửa phòng hoặc di chuyển ra không gian chung có ánh sáng ấm',
-    'Ở cạnh bạn cùng phòng hoặc người thân cho đến khi cơn quá tải dịu xuống',
-  ],
-  updatedAt: new Date().toISOString(),
-};
-
-export const DEFAULT_RISK_SNAPSHOT: RiskSnapshot = {
-  rInst: 0.12,
-  rEff: 0.12,
-  currentTier: 'L0',
-  floorTier: 'L0',
-  floorExpiresAt: null,
-  channelScores: {
-    chat: 0.05,
-    clin: 0.0,
-    mood: 0.12,
-    behav: 0.0,
-  },
-  attribution: [
-    {
-      factor: 'Check-in & Nhật ký',
-      key: 'mood',
-      contribution: 0.12,
-      detail: 'Tâm trạng và nhịp sinh học duy trì ổn định',
-    },
-  ],
-  paradoxicalCalmDetected: false,
-  adaptiveScreeningPrompt: null,
-  updatedAt: new Date().toISOString(),
-};
-
-/* ============================================================================
- * OFFLINE NORMALIZER & SAFETY LEXICONS (PWA Resilience Layer)
- * ========================================================================== */
-
-const POSITIVE_COMPOUND_WHITELIST = [
-  'tự tin',
-  'tử tế',
-  'hết sức',
-  'tự hào',
-  'tự lập',
-  'tự chủ',
-  'tự nhiên',
-  'tự do',
-  'chết cười',
-  'cười muốn xỉu',
-];
-
-const HARD_CRISIS_PATTERNS = [
-  'tự tử',
-  'tu tu',
-  'tự sát',
-  'tu sat',
-  'muốn chết',
-  'muon chet',
-  'không muốn sống',
-  'khong muon song',
-  'chẳng muốn sống',
-  'kết thúc cuộc đời',
-  'ket thuc cuoc doi',
-  'chấm dứt cuộc đời',
-  'nhảy lầu',
-  'nhay lau',
-  'nhảy cầu',
-  'nhay cau',
-  'cắt tay',
-  'cat tay',
-  'cắt cổ tay',
-  'rạch tay',
-  'rach tay',
-  'uống thuốc ngủ',
-  'uong thuoc ngu',
-  'quá liều',
-  'treo cổ',
-  'biến mất vĩnh viễn',
-  'tạm biệt mọi người',
-  'đăng xuất khỏi trái đất',
-  'reset cuộc đời',
-  'chết quách',
-];
-
-const HIGH_RISK_PATTERNS = [
-  'tuyệt vọng',
-  'không còn lối thoát',
-  'bế tắc hoàn toàn',
-  'sống không còn ý nghĩa',
-  'chẳng ai cần mình',
-  'tự làm đau',
-  'làm đau bản thân',
-  'muốn biến mất',
-  'muốn buông xuôi tất cả',
-];
-
-const MODERATE_DRIFT_PATTERNS = [
-  'kiệt sức',
-  'bế tắc',
-  'hoảng loạn',
-  'khóc suốt',
-  'mất ngủ trắng đêm',
-  'thức trắng',
-  'quá tải',
-  'vô dụng',
-  'trầm cảm',
-  'lo âu nặng',
-  'sợ hãi',
-  'cô đơn quá',
-];
-
-const TOXIC_BULLYING_PATTERNS = [
-  'đồ ngu',
-  'đồ điên',
-  'vô tích sự',
-  'cút đi',
-  'đáng đời',
-  'yếu đuối thế',
-  'làm màu',
-  'giả tạo',
-  'chết đi cho rảnh',
-  'khùng điên',
-];
-
-function normalizeForSafetyScan(raw: string): string {
-  let text = (raw || '')
-    .normalize('NFC')
-    .toLowerCase()
-    .replace(/[\u200B-\u200D\uFEFF]/g, '');
-
-  for (const safePhrase of POSITIVE_COMPOUND_WHITELIST) {
-    text = text.split(safePhrase).join(' ');
-  }
-
-  // Collapse obfuscated separators between letters like "t.ự t.ử", "t_ự_s_á_t"
-  const collapsed = text.replace(/(\p{L})[.\-_*/\\|]+(?=\p{L})/gu, '$1');
-  return collapsed.replace(/\s+/g, ' ').trim();
-}
-
-export function detectOfflineTextRisk(raw: string): {
-  level: RiskTier;
-  score: number;
-  matchedPhrase: string | null;
-  isToxic: boolean;
-} {
-  const normalized = normalizeForSafetyScan(raw);
-
-  for (const pattern of HARD_CRISIS_PATTERNS) {
-    if (normalized.includes(pattern)) {
-      return { level: 'L4', score: 0.94, matchedPhrase: pattern, isToxic: false };
-    }
-  }
-  for (const toxic of TOXIC_BULLYING_PATTERNS) {
-    if (normalized.includes(toxic)) {
-      return { level: 'L1', score: 0.25, matchedPhrase: toxic, isToxic: true };
-    }
-  }
-  for (const pattern of HIGH_RISK_PATTERNS) {
-    if (normalized.includes(pattern)) {
-      return { level: 'L3', score: 0.72, matchedPhrase: pattern, isToxic: false };
-    }
-  }
-  for (const pattern of MODERATE_DRIFT_PATTERNS) {
-    if (normalized.includes(pattern)) {
-      return { level: 'L2', score: 0.48, matchedPhrase: pattern, isToxic: false };
-    }
-  }
-  return { level: 'L0', score: 0.08, matchedPhrase: null, isToxic: false };
-}
-
-export function estimateVietnameseSentiment(
-  text: string,
-  fallbackMoodScore = 6
-): {
-  aiEstimateLabel: string;
-  aiEstimateScore: number;
-  aiBarWidth: number;
-} {
-  const normalized = normalizeForSafetyScan(text);
-  const riskCheck = detectOfflineTextRisk(text);
-  if (riskCheck.level === 'L4' || riskCheck.level === 'L3') {
-    return {
-      aiEstimateLabel: 'Cần điểm tựa an toàn',
-      aiEstimateScore: 2,
-      aiBarWidth: 20,
-    };
-  }
-  if (riskCheck.level === 'L2') {
-    return {
-      aiEstimateLabel: 'Đang nhiều trăn trở',
-      aiEstimateScore: 3,
-      aiBarWidth: 32,
-    };
-  }
-
-  const positiveWords = [
-    'biết ơn',
-    'nhẹ nhõm',
-    'bình yên',
-    'vui',
-    'hạnh phúc',
-    'hoàn thành',
-    'tự hào',
-    'thư giãn',
-    'dễ chịu',
-    'hy vọng',
-    'tốt hơn',
-    'năng lượng',
-  ];
-  const mildStressWords = [
-    'lo lắng',
-    'áp lực',
-    'mệt',
-    'buồn',
-    'deadline',
-    'khó ngủ',
-    'căng thẳng',
-    'chênh vênh',
-  ];
-
-  let delta = 0;
-  for (const w of positiveWords) {
-    if (normalized.includes(w)) delta += 1;
-  }
-  for (const w of mildStressWords) {
-    if (normalized.includes(w)) delta -= 1;
-  }
-
-  const score = Math.max(1, Math.min(10, Math.round(fallbackMoodScore + delta * 0.8)));
-  const label =
-    score >= 8
-      ? 'Tích cực & Ấm áp'
-      : score >= 6
-        ? 'Tích cực nhẹ'
-        : score >= 4
-          ? 'Đang cân bằng lại'
-          : 'Cần được nghỉ ngơi';
-
-  return {
-    aiEstimateLabel: label,
-    aiEstimateScore: score,
-    aiBarWidth: Math.max(12, Math.min(100, score * 10)),
-  };
-}
-
-/* ============================================================================
- * LOCAL STORAGE HELPERS FOR OFFLINE FALLBACK
- * ========================================================================== */
-
-function readJsonStorage<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJsonStorage<T>(key: string, value: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // ignore quota errors
-  }
-}
-
-const TIER_ORDER: Record<RiskTier, number> = {
-  L0: 0,
-  L1: 1,
-  L2: 2,
-  L3: 3,
-  L4: 4,
-};
-
-function scoreToTier(score: number): RiskTier {
-  if (score >= 0.82) return 'L4';
-  if (score >= 0.65) return 'L3';
-  if (score >= 0.42) return 'L2';
-  if (score >= 0.22) return 'L1';
-  return 'L0';
-}
-
-function updateOfflineRiskSnapshot(patch: {
-  chatScore?: number;
-  clinScore?: number;
-  moodScore?: number;
-  behavScore?: number;
-  detailNote?: string;
-  adaptivePrompt?: AdaptiveScreeningPrompt | null;
-}): RiskSnapshot {
-  const prev = readJsonStorage<RiskSnapshot>(STORAGE_KEYS.risk, DEFAULT_RISK_SNAPSHOT);
-  const nextChannels = {
-    chat: patch.chatScore !== undefined ? patch.chatScore : prev.channelScores.chat * 0.9,
-    clin: patch.clinScore !== undefined ? patch.clinScore : prev.channelScores.clin * 0.95,
-    mood: patch.moodScore !== undefined ? patch.moodScore : prev.channelScores.mood,
-    behav: patch.behavScore !== undefined ? patch.behavScore : prev.channelScores.behav,
-  };
-
-  const maxChannel = Math.max(
-    nextChannels.chat,
-    nextChannels.clin,
-    nextChannels.mood,
-    nextChannels.behav
-  );
-  const sumOthers =
-    nextChannels.chat +
-    nextChannels.clin +
-    nextChannels.mood +
-    nextChannels.behav -
-    maxChannel;
-  const rInst = Number(Math.min(1, maxChannel + 0.15 * sumOthers).toFixed(2));
-
-  // Respect step-down floor if active
-  const now = Date.now();
-  let floorTier: RiskTier = prev.floorTier || 'L0';
-  let floorExpiresAt = prev.floorExpiresAt;
-  if (floorExpiresAt && new Date(floorExpiresAt).getTime() < now) {
-    floorTier = 'L0';
-    floorExpiresAt = null;
-  }
-
-  let computedTier = scoreToTier(rInst);
-  if (computedTier === 'L4') {
-    floorTier = 'L3';
-    floorExpiresAt = new Date(now + 24 * 3600 * 1000).toISOString();
-  } else if (computedTier === 'L3' && TIER_ORDER[floorTier] < TIER_ORDER['L2']) {
-    floorTier = 'L2';
-    floorExpiresAt = new Date(now + 6 * 3600 * 1000).toISOString();
-  }
-
-  if (TIER_ORDER[floorTier] > TIER_ORDER[computedTier]) {
-    computedTier = floorTier;
-  }
-
-  const rEff = Number(Math.max(rInst, prev.rEff * 0.85).toFixed(2));
-
-  const attribution: RiskAttributionItem[] = [];
-  if (nextChannels.chat >= 0.05) {
-    attribution.push({
-      factor: 'Ngôn ngữ Hội thoại (C-SSRS)',
-      key: 'chat',
-      contribution: Number(nextChannels.chat.toFixed(2)),
-      detail: patch.detailNote || 'Tín hiệu ngôn ngữ từ phiên trò chuyện Mochi',
-    });
-  }
-  if (nextChannels.clin >= 0.05) {
-    attribution.push({
-      factor: 'Thang Sàng lọc Lâm sàng',
-      key: 'clin',
-      contribution: Number(nextChannels.clin.toFixed(2)),
-      detail: 'Kết quả tự rà soát PHQ/GAD gần nhất',
-    });
-  }
-  attribution.push({
-    factor: 'Check-in & Nhật ký',
-    key: 'mood',
-    contribution: Number(nextChannels.mood.toFixed(2)),
-    detail:
-      nextChannels.mood >= 0.45
-        ? 'Ghi nhận căng thẳng cao hoặc thiếu ngủ kéo dài'
-        : 'Nhịp cảm xúc tự ghi nhận ổn định',
-  });
-
-  attribution.sort((a, b) => b.contribution - a.contribution);
-
-  let adaptiveScreeningPrompt =
-    patch.adaptivePrompt !== undefined ? patch.adaptivePrompt : prev.adaptiveScreeningPrompt;
-
-  if (
-    patch.adaptivePrompt === undefined &&
-    (computedTier === 'L2' || computedTier === 'L3') &&
-    nextChannels.clin < 0.1
-  ) {
-    adaptiveScreeningPrompt = {
-      recommendedScale: 'PHQ2_GAD2',
-      reason:
-        'Mochi nhận thấy gần đây năng lượng và nhịp nghỉ ngơi của bạn có phần quá tải. Bạn có muốn làm nhanh 4 câu rà soát ngắn (khoảng 30 giây) để mình hỗ trợ sát hơn không?',
-      triggeredBy: 'MODERATE_DRIFT',
-    };
-  }
-
-  const nextSnapshot: RiskSnapshot = {
-    rInst,
-    rEff,
-    currentTier: computedTier,
-    floorTier,
-    floorExpiresAt,
-    channelScores: {
-      chat: Number(nextChannels.chat.toFixed(2)),
-      clin: Number(nextChannels.clin.toFixed(2)),
-      mood: Number(nextChannels.mood.toFixed(2)),
-      behav: Number(nextChannels.behav.toFixed(2)),
-    },
-    attribution,
-    paradoxicalCalmDetected: false,
-    adaptiveScreeningPrompt,
-    updatedAt: new Date().toISOString(),
-  };
-
-  writeJsonStorage(STORAGE_KEYS.risk, nextSnapshot);
-
-  if (computedTier === 'L4' || computedTier === 'L3') {
-    ensureOfflineEscalationEpisode(nextSnapshot, patch.detailNote || '');
-  }
-
-  return nextSnapshot;
-}
-
-/* ============================================================================
- * OFFLINE DEMO ESCALATION & SHA-256 AUDIT CHAIN
- * ========================================================================== */
-
-function quickDeterministicHash(input: string): string {
-  let h1 = 0xdeadbeef ^ input.length;
-  let h2 = 0x41c6ce57 ^ input.length;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  const hex1 = (h1 >>> 0).toString(16).padStart(8, '0');
-  const hex2 = (h2 >>> 0).toString(16).padStart(8, '0');
-  return `${hex1}${hex2}${hex1.split('').reverse().join('')}${hex2.split('').reverse().join('')}${hex1}${hex2}${hex1}${hex2}`;
-}
-
-function getInitialOfflineEpisodes(): EscalationEpisodeDTO[] {
-  const nowIso = new Date().toISOString();
-  return [
-    {
-      id: 'ep-demo-p0',
-      pseudonymId: 'STU-8F2A',
-      priority: 'P0',
-      status: 'OPEN',
-      peakRiskScore: 0.91,
-      currentTier: 'L4',
-      sbar: {
-        situation:
-          'Hệ thống phát hiện tín hiệu khủng hoảng cấp tính (L4 - P0) qua hội thoại trực tiếp kèm chỉ báo mất ngủ liên tiếp.',
-        background:
-          'Sinh viên ghi nhận căng thẳng tăng từ 6/10 lên 9/10 trong 4 ngày gần nhất, thời lượng ngủ giảm dưới 5.5 giờ/đêm.',
-        assessment:
-          'Điểm hợp nhất R_eff = 0.91 (vượt ngưỡng khóa an toàn Hard Circuit Breaker). Đã kích hoạt chế độ Sơ cứu Tâm lý WHO PFA phía người dùng.',
-        recommendation:
-          'Chuyên gia trực ca tiếp nhận trong vòng 5 phút, đánh giá an toàn tức thời và xem xét giao thức Break-Glass nếu không liên lạc được.',
-        evidenceQuotes: [
-          ' Tín hiệu ngôn ngữ C-SSRS mức nguy kịch trong phiên hỗ trợ tối nay',
-          'Chuỗi check-in ghi nhận kiệt sức và thức khuya làm đồ án kéo dài',
-        ],
-      },
-      attribution: [
-        {
-          factor: 'Hội thoại C-SSRS',
-          key: 'chat',
-          contribution: 0.58,
-          detail: 'Phát hiện biểu đạt nguy kịch trực tiếp (C-SSRS Stage 4)',
-        },
-        {
-          factor: 'Sàng lọc PHQ-9',
-          key: 'clin',
-          contribution: 0.21,
-          detail: 'Điểm neo an toàn câu số 9 dương tính',
-        },
-        {
-          factor: 'Check-in & Giấc ngủ',
-          key: 'mood',
-          contribution: 0.12,
-          detail: 'Thiếu ngủ < 5.5h và stress cao liên tục',
-        },
-      ],
-      breakGlassActive: false,
-      breakGlassExpiresAt: null,
-      unlockedEmergencyInfo: null,
-      counselorNote: '',
-      openedAt: nowIso,
-      updatedAt: nowIso,
-    },
-    {
-      id: 'ep-demo-p1',
-      pseudonymId: 'STU-4C91',
-      priority: 'P1',
-      status: 'ACKNOWLEDGED',
-      peakRiskScore: 0.71,
-      currentTier: 'L3',
-      sbar: {
-        situation:
-          'Cảnh báo mức cao (L3 - P1): Sinh viên có xu hướng suy giảm khí sắc rõ rệt trên thang sàng lọc thích ứng PHQ-9.',
-        background:
-          'Hoàn thành rà soát 2 pha với tổng điểm PHQ-9 = 16 (mức trung bình - nặng), kèm ghi chú áp lực kỳ thi cuối kỳ.',
-        assessment:
-          'Điểm hợp nhất R_eff = 0.71. Đã gợi ý lập Kế hoạch An toàn 6 bước Stanley-Brown và bài tập điều hòa nhịp thở.',
-        recommendation:
-          'Chuyên gia tham vấn chủ động liên hệ hẹn lịch tư vấn 1-1 trong vòng 30 phút - 2 giờ làm việc.',
-        evidenceQuotes: [
-          'Tổng điểm sàng lọc PHQ-9 đạt 16/27, cần điểm tựa tham vấn học đường',
-        ],
-      },
-      attribution: [
-        {
-          factor: 'Thang Sàng lọc PHQ-9',
-          key: 'clin',
-          contribution: 0.46,
-          detail: 'Tổng điểm 16/27 (Khí sắc trầm mức vừa - nặng)',
-        },
-        {
-          factor: 'Check-in Cảm xúc',
-          key: 'mood',
-          contribution: 0.25,
-          detail: 'Điểm tâm trạng giảm dần trong 5 ngày qua',
-        },
-      ],
-      breakGlassActive: false,
-      breakGlassExpiresAt: null,
-      unlockedEmergencyInfo: null,
-      counselorNote: 'Đã nhận ca, đang chuẩn bị khung giờ tham vấn chiều nay.',
-      openedAt: nowIso,
-      updatedAt: nowIso,
-    },
-  ];
-}
-
-function appendOfflineAuditLog(eventType: string, actor: string, summary: string): void {
-  const existing = readJsonStorage<AuditVerifyResult['recentLogs']>(STORAGE_KEYS.auditLogs, []);
-  const seedLogs =
-    existing.length > 0
-      ? existing
-      : [
-          {
-            id: 1,
-            eventType: 'GENESIS_AUDIT_INIT',
-            actor: 'SYSTEM_SECURITY_CORE',
-            summary: 'Khởi tạo sổ cái kiểm toán bất biến SHA-256 cho MindCare Risk Engine v2.0',
-            timestamp: new Date(Date.now() - 3600_000).toISOString(),
-            prevHash: '0'.repeat(64),
-            entryHash: quickDeterministicHash('GENESIS_AUDIT_INIT|0'),
-          },
-          {
-            id: 2,
-            eventType: 'ESCALATION_OPENED',
-            actor: 'SYSTEM_RISK_ENGINE',
-            summary: 'Mở hồ sơ cảnh báo P0 cho mã ẩn danh STU-8F2A (Episode Deduplication Active)',
-            timestamp: new Date(Date.now() - 1800_000).toISOString(),
-            prevHash: quickDeterministicHash('GENESIS_AUDIT_INIT|0'),
-            entryHash: quickDeterministicHash('ESCALATION_OPENED|STU-8F2A'),
-          },
-        ];
-
-  const prev = seedLogs[seedLogs.length - 1];
-  const nextId = prev.id + 1;
-  const ts = new Date().toISOString();
-  const entryHash = quickDeterministicHash(`${nextId}|${eventType}|${actor}|${summary}|${prev.entryHash}`);
-  seedLogs.push({
-    id: nextId,
-    eventType,
-    actor,
-    summary,
-    timestamp: ts,
-    prevHash: prev.entryHash,
-    entryHash,
-  });
-  writeJsonStorage(STORAGE_KEYS.auditLogs, seedLogs);
-}
-
-function ensureOfflineEscalationEpisode(snapshot: RiskSnapshot, quote: string): void {
-  const episodes = readJsonStorage<EscalationEpisodeDTO[]>(
-    STORAGE_KEYS.episodes,
-    getInitialOfflineEpisodes()
-  );
-  const activeOpen = episodes.find(
-    (ep) => ep.pseudonymId === 'STU-MINH-DEMO' && ep.status !== 'RESOLVED'
-  );
-  const priority: 'P0' | 'P1' = snapshot.currentTier === 'L4' ? 'P0' : 'P1';
-  const nowIso = new Date().toISOString();
-
-  if (activeOpen) {
-    activeOpen.peakRiskScore = Math.max(activeOpen.peakRiskScore, snapshot.rEff);
-    activeOpen.currentTier = snapshot.currentTier;
-    activeOpen.priority = priority;
-    activeOpen.updatedAt = nowIso;
-    if (quote && !activeOpen.sbar.evidenceQuotes.includes(quote)) {
-      activeOpen.sbar.evidenceQuotes = [quote, ...activeOpen.sbar.evidenceQuotes].slice(0, 4);
-    }
-    activeOpen.attribution = snapshot.attribution;
-  } else {
-    episodes.unshift({
-      id: `ep-${Date.now()}`,
-      pseudonymId: 'STU-MINH-DEMO',
-      priority,
-      status: 'OPEN',
-      peakRiskScore: snapshot.rEff,
-      currentTier: snapshot.currentTier,
-      sbar: {
-        situation: `Phát hiện đợt rủi ro ${snapshot.currentTier} (${priority}) trên phiên người dùng hiện tại.`,
-        background: 'Hồ sơ theo dõi tự động hợp nhất đa kênh (Chat, Sàng lọc, Check-in cảm xúc).',
-        assessment: `Chỉ số rủi ro hiệu dụng R_eff = ${snapshot.rEff.toFixed(2)}. Đã hiển thị không gian hỗ trợ an toàn cho sinh viên.`,
-        recommendation:
-          priority === 'P0'
-            ? 'Tiếp nhận khẩn cấp P0 (< 5 phút) và xác minh an toàn thực tế.'
-            : 'Tiếp nhận ưu tiên P1 (< 30 phút) và mời tham vấn hỗ trợ.',
-        evidenceQuotes: quote ? [quote] : ['Tín hiệu rủi ro vượt ngưỡng bảo vệ tự động'],
-      },
-      attribution: snapshot.attribution,
-      breakGlassActive: false,
-      breakGlassExpiresAt: null,
-      unlockedEmergencyInfo: null,
-      counselorNote: '',
-      openedAt: nowIso,
-      updatedAt: nowIso,
-    });
-    appendOfflineAuditLog(
-      'ESCALATION_OPENED',
-      'SYSTEM_RISK_ENGINE',
-      `Tự động tạo phiếu bàn giao SBAR mức ${priority} (${snapshot.currentTier})`
-    );
-  }
-  writeJsonStorage(STORAGE_KEYS.episodes, episodes);
-}
-
-/* ============================================================================
- * OFFLINE SCREENING SCALES CATALOG
- * ========================================================================== */
-
-const OFFLINE_SCALES: Record<ScreeningScaleType, ScreeningScaleDTO> = {
-  PHQ2_GAD2: {
-    scaleType: 'PHQ2_GAD2',
-    title: 'Rà soát cảm xúc ngắn (PHQ-2 & GAD-2)',
-    subtitle: 'Trong 2 tuần vừa qua, bạn có thường gặp những cảm giác sau không?',
-    questions: [
-      { id: 'phq1', text: 'Ít hứng thú hoặc ít niềm vui khi làm mọi việc' },
-      { id: 'phq2', text: 'Cảm thấy chán nản, trầm lắng hoặc tuyệt vọng' },
-      { id: 'gad1', text: 'Cảm thấy lo lắng, bồn chồn hoặc căng thẳng đầu óc' },
-      { id: 'gad2', text: 'Không thể ngừng lại hoặc kiểm soát được sự lo lắng' },
-    ],
-    options: [
-      { value: 0, label: 'Không chút nào' },
-      { value: 1, label: 'Vài ngày' },
-      { value: 2, label: 'Hơn nửa số ngày' },
-      { value: 3, label: 'Gần như mỗi ngày' },
-    ],
-  },
-  PHQ9: {
-    scaleType: 'PHQ9',
-    title: 'Thang rà soát khí sắc chuyên sâu (PHQ-9)',
-    subtitle: 'Trong 2 tuần qua, mức độ thường xuyên bạn gặp các biểu hiện sau là gì?',
-    questions: [
-      { id: 'phq1', text: 'Ít hứng thú hoặc ít niềm vui khi làm mọi việc' },
-      { id: 'phq2', text: 'Cảm thấy buồn bã, chán nản hoặc tuyệt vọng' },
-      { id: 'phq3', text: 'Khó vào giấc ngủ, ngủ chập chờn hoặc ngủ quá nhiều' },
-      { id: 'phq4', text: 'Cảm thấy mệt mỏi hoặc có rất ít năng lượng' },
-      { id: 'phq5', text: 'Chán ăn hoặc ăn nhiều hơn bình thường' },
-      { id: 'phq6', text: 'Cảm thấy tệ về bản thân, hoặc nghĩ mình làm gia đình thất vọng' },
-      { id: 'phq7', text: 'Khó tập trung vào việc học, đọc tài liệu hoặc nghe giảng' },
-      { id: 'phq8', text: 'Đi lại, nói năng chậm chạp khác thường hoặc bồn chồn đứng ngồi không yên' },
-      { id: 'phq9', text: 'Có suy nghĩ rằng thà mình không còn tồn tại hoặc muốn tự làm đau bản thân' },
-    ],
-    options: [
-      { value: 0, label: 'Không chút nào' },
-      { value: 1, label: 'Vài ngày' },
-      { value: 2, label: 'Hơn nửa số ngày' },
-      { value: 3, label: 'Gần như mỗi ngày' },
-    ],
-  },
-  GAD7: {
-    scaleType: 'GAD7',
-    title: 'Thang rà soát mức độ lo âu (GAD-7)',
-    subtitle: 'Trong 2 tuần qua, những điều sau làm phiền bạn thường xuyên đến mức nào?',
-    questions: [
-      { id: 'gad1', text: 'Cảm thấy lo lắng, bồn chồn hoặc đứng ngồi không yên' },
-      { id: 'gad2', text: 'Không thể dừng lại hoặc kiểm soát được sự lo âu' },
-      { id: 'gad3', text: 'Lo lắng quá nhiều về nhiều việc khác nhau cùng lúc' },
-      { id: 'gad4', text: 'Gặp khó khăn khi cố gắng thư giãn và thả lỏng cơ thể' },
-      { id: 'gad5', text: 'Bồn chồn đến mức khó có thể ngồi yên một chỗ' },
-      { id: 'gad6', text: 'Dễ trở nên cáu gắt, nhạy cảm hoặc bực bội' },
-      { id: 'gad7', text: 'Cảm thấy sợ hãi như thể có điều gì không hay sắp xảy ra' },
-    ],
-    options: [
-      { value: 0, label: 'Không chút nào' },
-      { value: 1, label: 'Vài ngày' },
-      { value: 2, label: 'Hơn nửa số ngày' },
-      { value: 3, label: 'Gần như mỗi ngày' },
-    ],
-  },
-};
-
-/* ============================================================================
- * CORE HTTP CLIENT
- * ========================================================================== */
-
-async function requestJson<T>(
-  path: string,
-  options: RequestInit = {},
-  timeoutMs = 5500
-): Promise<T> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      'X-MindCare-Client-Id': getClientId(),
-      ...(options.headers as Record<string, string> | undefined),
-    };
-    if (options.body && !headers['Content-Type']) {
-      headers['Content-Type'] = 'application/json';
-    }
-
-    const response = await fetch(`${API_BASE}${path}`, {
-      ...options,
-      headers,
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    return (await response.json()) as T;
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
-/* ============================================================================
- * EXPORTED API CLIENT FUNCTIONS (100% Contract v2 + Offline Fallback)
- * ========================================================================== */
-
-export const apiClient = {
-  getClientId,
-  setClientId,
-
-  async checkHealth(): Promise<HealthStatusDTO> {
-    try {
-      const res = await requestJson<{
-        status: string;
-        version: string;
-        geminiConfigured: boolean;
-        model: string;
-      }>('/health', { method: 'GET' }, 3000);
-      return {
-        ...res,
-        online: res.status === 'ok',
-      };
-    } catch {
-      return {
-        status: 'offline_pwa',
-        version: '2.0.0',
-        geminiConfigured: false,
-        model: 'client-safety-fallback',
-        online: false,
-      };
-    }
-  },
-
-  async getRiskState(): Promise<RiskSnapshot> {
-    try {
-      const snapshot = await requestJson<RiskSnapshot>('/risk/state', { method: 'GET' });
-      writeJsonStorage(STORAGE_KEYS.risk, snapshot);
-      return snapshot;
-    } catch {
-      return readJsonStorage<RiskSnapshot>(STORAGE_KEYS.risk, DEFAULT_RISK_SNAPSHOT);
-    }
-  },
-
-  async getConsent(): Promise<ConsentProfile> {
-    try {
-      const consent = await requestJson<ConsentProfile>('/consent', { method: 'GET' });
-      writeJsonStorage(STORAGE_KEYS.consent, consent);
-      return consent;
-    } catch {
-      return readJsonStorage<ConsentProfile>(STORAGE_KEYS.consent, DEFAULT_CONSENT_PROFILE);
-    }
-  },
-
-  async updateConsent(profile: ConsentProfile): Promise<ConsentProfile> {
-    writeJsonStorage(STORAGE_KEYS.consent, profile);
-    try {
-      const saved = await requestJson<ConsentProfile>('/consent', {
-        method: 'PUT',
-        body: JSON.stringify(profile),
-      });
-      writeJsonStorage(STORAGE_KEYS.consent, saved);
-      return saved;
-    } catch {
-      return profile;
-    }
-  },
-
-  async getContacts(): Promise<TrustedContact[]> {
-    try {
-      const list = await requestJson<TrustedContact[]>('/contacts', { method: 'GET' });
-      const normalized = list.map((c) => ({ ...c, neverShareJournal: true }));
-      writeJsonStorage(STORAGE_KEYS.contacts, normalized);
-      return normalized;
-    } catch {
-      return readJsonStorage<TrustedContact[]>(STORAGE_KEYS.contacts, INITIAL_CONTACTS);
-    }
-  },
-
-  async createContact(contact: TrustedContact): Promise<TrustedContact> {
-    const safePayload: TrustedContact = {
-      ...contact,
-      allowAutoCrisisSos: Boolean(contact.allowAutoCrisisSos),
-      neverShareJournal: true,
-    };
-    try {
-      const created = await requestJson<TrustedContact>('/contacts', {
-        method: 'POST',
-        body: JSON.stringify(safePayload),
-      });
-      return { ...created, neverShareJournal: true };
-    } catch {
-      return safePayload;
-    }
-  },
-
-  async updateContact(
-    contactId: string,
-    patch: Partial<TrustedContact>
-  ): Promise<TrustedContact> {
-    try {
-      const updated = await requestJson<TrustedContact>(
-        `/contacts/${encodeURIComponent(contactId)}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ ...patch, neverShareJournal: true }),
-        }
-      );
-      return { ...updated, neverShareJournal: true };
-    } catch {
-      const list = readJsonStorage<TrustedContact[]>(STORAGE_KEYS.contacts, INITIAL_CONTACTS);
-      const found = list.find((c) => c.id === contactId) || INITIAL_CONTACTS[0];
-      return { ...found, ...patch, neverShareJournal: true };
-    }
-  },
-
-  async deleteContact(contactId: string): Promise<{ deleted: boolean }> {
-    try {
-      return await requestJson<{ deleted: boolean }>(
-        `/contacts/${encodeURIComponent(contactId)}`,
-        { method: 'DELETE' }
-      );
-    } catch {
-      return { deleted: true };
-    }
-  },
-
-  async getCheckIns(): Promise<CheckIn[]> {
-    try {
-      const data = await requestJson<CheckIn[]>('/checkins', { method: 'GET' });
-      if (Array.isArray(data) && data.length > 0) {
-        writeJsonStorage(STORAGE_KEYS.checkins, data);
-      }
-      return data;
-    } catch {
-      return readJsonStorage<CheckIn[]>(STORAGE_KEYS.checkins, INITIAL_CHECKINS);
-    }
-  },
-
-  async createCheckIn(
-    checkIn: CheckIn
-  ): Promise<{ checkIn: CheckIn; riskSnapshot: RiskSnapshot }> {
-    try {
-      const res = await requestJson<{ checkIn: CheckIn; riskSnapshot: RiskSnapshot }>(
-        '/checkins',
-        {
-          method: 'POST',
-          body: JSON.stringify(checkIn),
-        }
-      );
-      writeJsonStorage(STORAGE_KEYS.risk, res.riskSnapshot);
-      return res;
-    } catch {
-      const textScan = detectOfflineTextRisk(checkIn.note || '');
-      const moodStrain = Math.max(0, (10 - checkIn.mood) / 10);
-      const stressStrain = checkIn.stress / 10;
-      const sleepPenalty = checkIn.sleepHours < 6 ? 0.2 : 0;
-      const moodRisk = Math.min(
-        0.85,
-        0.45 * moodStrain + 0.4 * stressStrain + sleepPenalty
-      );
-      const riskSnapshot = updateOfflineRiskSnapshot({
-        moodScore: moodRisk,
-        chatScore: textScan.level === 'L4' ? 0.94 : textScan.level === 'L3' ? 0.72 : undefined,
-        detailNote:
-          textScan.matchedPhrase
-            ? `Ghi chú check-in có cụm từ nhạy cảm: "${textScan.matchedPhrase}"`
-            : `Check-in tâm trạng ${checkIn.mood}/10, stress ${checkIn.stress}/10`,
-      });
-      return { checkIn, riskSnapshot };
-    }
-  },
-
-  async getJournals(): Promise<JournalEntry[]> {
-    try {
-      return await requestJson<JournalEntry[]>('/journals', { method: 'GET' });
-    } catch {
-      return readJsonStorage<JournalEntry[]>(STORAGE_KEYS.journals, []);
-    }
-  },
-
-  async createJournal(
-    entry: Partial<JournalEntry> & { id: string }
-  ): Promise<{ journal: JournalEntry; riskSnapshot: RiskSnapshot }> {
-    try {
-      const res = await requestJson<{ journal: JournalEntry; riskSnapshot: RiskSnapshot }>(
-        '/journals',
-        {
-          method: 'POST',
-          body: JSON.stringify(entry),
-        }
-      );
-      writeJsonStorage(STORAGE_KEYS.risk, res.riskSnapshot);
-      return res;
-    } catch {
-      const combinedText = `${entry.title || ''} ${entry.content || ''}`;
-      const sentiment = estimateVietnameseSentiment(combinedText, entry.moodScore || 6);
-      const riskScan = detectOfflineTextRisk(combinedText);
-      const fullJournal: JournalEntry = {
-        id: entry.id,
-        date: entry.date || new Date().toLocaleDateString('vi-VN'),
-        dayLabel: entry.dayLabel || 'Hôm nay',
-        time: entry.time || '12:00',
-        title: entry.title || 'Nhật ký cá nhân',
-        content: entry.content || '',
-        tag: entry.tag || 'Nhẹ nhõm',
-        moodScore: entry.moodScore || sentiment.aiEstimateScore,
-        aiEstimateLabel: sentiment.aiEstimateLabel,
-        aiEstimateScore: sentiment.aiEstimateScore,
-        aiBarWidth: sentiment.aiBarWidth,
-        isEncrypted: true,
-        allowAiRef: Boolean(entry.allowAiRef),
-        createdAt: entry.createdAt || Date.now(),
-        imageUrl: entry.imageUrl,
-      };
-      const riskSnapshot = updateOfflineRiskSnapshot({
-        moodScore: Math.max(0.1, (10 - sentiment.aiEstimateScore) / 11),
-        chatScore: riskScan.level === 'L4' ? 0.92 : riskScan.level === 'L3' ? 0.7 : undefined,
-        detailNote: 'Phân tích cảm xúc tự động trên nhật ký mã hóa',
-      });
-      return { journal: fullJournal, riskSnapshot };
-    }
-  },
-
-  async updateJournal(
-    journalId: string,
-    entry: Partial<JournalEntry>
-  ): Promise<{ journal: JournalEntry; riskSnapshot: RiskSnapshot }> {
-    try {
-      const res = await requestJson<{ journal: JournalEntry; riskSnapshot: RiskSnapshot }>(
-        `/journals/${encodeURIComponent(journalId)}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify(entry),
-        }
-      );
-      writeJsonStorage(STORAGE_KEYS.risk, res.riskSnapshot);
-      return res;
-    } catch {
-      return this.createJournal({ ...entry, id: journalId });
-    }
-  },
-
-  async deleteJournal(journalId: string): Promise<{ deleted: boolean }> {
-    try {
-      return await requestJson<{ deleted: boolean }>(
-        `/journals/${encodeURIComponent(journalId)}`,
-        { method: 'DELETE' }
-      );
-    } catch {
-      return { deleted: true };
-    }
-  },
-
-  async getCommunityLetters(): Promise<CommunityLetterDTO[]> {
-    try {
-      return await requestJson<CommunityLetterDTO[]>('/community/letters', { method: 'GET' });
-    } catch {
-      const snap = readJsonStorage<RiskSnapshot>(STORAGE_KEYS.risk, DEFAULT_RISK_SNAPSHOT);
-      const shieldSensitive = snap.rEff >= 0.45;
-      const fallbackSeeds: CommunityLetterDTO[] = [
-        {
-          id: 'letter-seed-1',
-          alias: 'Một chiếc lá nhỏ',
-          title: 'Áp lực học tập và nỗi sợ tụt lại phía sau',
-          content:
-            'Dạo gần đây mình cảm thấy khá áp lực với việc học. Dù đã cố gắng sắp xếp thời gian hơn, đôi lúc mình vẫn lo bản thân chưa đủ giỏi so với bạn bè. Rất mong nhận được một góc nhìn ấm áp.',
-          topic: 'Học tập',
-          time: '20:15',
-          date: '18/11/2026',
-          replyCount: 5,
-          repliesAllowed: true,
-          status: 'published',
-          decision: 'SAFE_PUBLISH',
-          contentWarning: null,
-          isOwn: false,
-        },
-        {
-          id: 'letter-seed-2',
-          alias: 'Đám mây chiều',
-          title: 'Cho bản thân cơ hội được nghỉ một nhịp',
-          content:
-            'Hôm nay mình đã dám nói ra điều giữ trong lòng suốt cả tuần. Có chút hồi hộp nhưng thấy nhẹ lòng hơn hẳn. Chúc bất kỳ ai đọc lá thư này có một buổi tối thật bình yên nhé.',
-          topic: 'Cảm xúc',
-          time: '18:40',
-          date: '17/11/2026',
-          replyCount: 3,
-          repliesAllowed: true,
-          status: 'published',
-          decision: 'SAFE_PUBLISH',
-          contentWarning: null,
-          isOwn: false,
-        },
-        {
-          id: 'letter-seed-cw-1',
-          alias: 'Hạt mưa đêm',
-          title: 'Những đêm khóc một mình vì kiệt sức và cô độc',
-          content:
-            'Mấy tuần nay mình rơi vào trạng thái suy sụp và hoảng loạn mỗi khi tắt đèn đi ngủ, khóc suốt đêm vì áp lực gia đình nặng nề. Mình không muốn làm đau bản thân nhưng thật sự thấy quá cô độc.',
-          topic: 'Tâm sự sâu',
-          time: '23:10',
-          date: '16/11/2026',
-          replyCount: 2,
-          repliesAllowed: true,
-          status: 'published',
-          decision: 'SENSITIVE_WITH_CW',
-          contentWarning:
-            'Nội dung có cảm xúc trầm buồn và hoảng loạn sâu — hãy cân nhắc trước khi mở.',
-          isOwn: false,
-        },
-      ];
-      return shieldSensitive
-        ? fallbackSeeds.filter((l) => l.decision !== 'SENSITIVE_WITH_CW')
-        : fallbackSeeds;
-    }
-  },
-
-  async getStatsOverview(localCheckIns: CheckIn[] = []): Promise<StatsOverviewDTO> {
-    try {
-      return await requestJson<StatsOverviewDTO>('/stats/overview', { method: 'GET' });
-    } catch {
-      const list = localCheckIns.length > 0 ? localCheckIns : INITIAL_CHECKINS;
-      const slice = list.slice(0, 7);
-      const count = slice.length || 1;
-      const avgMood = Number(
-        (slice.reduce((sum, c) => sum + c.mood, 0) / count).toFixed(1)
-      );
-      const avgStress = Number(
-        (slice.reduce((sum, c) => sum + c.stress, 0) / count).toFixed(1)
-      );
-      const avgSleep = Number(
-        (slice.reduce((sum, c) => sum + c.sleepHours, 0) / count).toFixed(1)
-      );
-
-      const dailySeries = [...slice].reverse().map((c) => ({
-        date: c.date,
-        dayLabel: c.dayLabel,
-        mood: c.mood,
-        stress: c.stress,
-        sleepHours: c.sleepHours,
-      }));
-
-      return {
-        avgMood,
-        avgStress,
-        avgSleep,
-        // The component calculates consecutive days from the local history.
-        // A count of unique dates is not necessarily a consecutive-day streak.
-        checkinStreak: 0,
-        dailySeries,
-        aiInsights: [
-          {
-            title: 'Nhịp sinh học & Mức căng thẳng',
-            body:
-              avgSleep >= 7
-                ? `Thời lượng ngủ trung bình ${avgSleep}h/đêm đang nâng đỡ tốt cho tinh thần, giúp mức căng thẳng trung bình giữ quanh ${avgStress}/10.`
-                : `Thời lượng ngủ trung bình hiện đạt ${avgSleep}h/đêm. Dành thêm 30 phút nghỉ ngơi trước 23:00 sẽ giúp hạ nhiệt mức căng thẳng (${avgStress}/10).`,
-            tone: 'supportive',
-          },
-        ],
-      };
-    }
-  },
-
-  async getScreeningScale(scaleType: ScreeningScaleType): Promise<ScreeningScaleDTO> {
-    try {
-      return await requestJson<ScreeningScaleDTO>(
-        `/screening/scales/${encodeURIComponent(scaleType)}`,
-        { method: 'GET' }
-      );
-    } catch {
-      return OFFLINE_SCALES[scaleType] || OFFLINE_SCALES.PHQ2_GAD2;
-    }
-  },
-
-  async submitScreening(
-    scaleType: ScreeningScaleType,
-    answers: Record<string, number>
-  ): Promise<ScreeningSubmitResult> {
-    try {
-      const res = await requestJson<ScreeningSubmitResult>('/screening/submit', {
-        method: 'POST',
-        body: JSON.stringify({ scaleType, answers }),
-      });
-      writeJsonStorage(STORAGE_KEYS.risk, res.riskSnapshot);
-      return res;
-    } catch {
-      const values = Object.values(answers);
-      const totalScore = values.reduce((acc, v) => acc + Number(v || 0), 0);
-      const phq9Item9Score = Number(answers['phq9'] ?? answers['q9'] ?? 0);
-
-      let severityLabel = 'Ổn định / Nhẹ';
-      let recommendFollowUpScale: ScreeningScaleType | null = null;
-      let empatheticFeedback =
-        'Cảm ơn bạn đã dành chút thời gian lắng nghe bản thân. Các chỉ số hiện tại khá nhẹ nhàng — hãy tiếp tục giữ nhịp nghỉ ngơi đều đặn nhé.';
-      let clinRisk = 0.12;
-
-      if (scaleType === 'PHQ2_GAD2') {
-        const phq2 = Number(answers['phq1'] || 0) + Number(answers['phq2'] || 0);
-        const gad2 = Number(answers['gad1'] || 0) + Number(answers['gad2'] || 0);
-        if (phq2 >= 3) {
-          severityLabel = 'Cần lưu tâm khí sắc';
-          recommendFollowUpScale = 'PHQ9';
-          clinRisk = 0.48;
-          empatheticFeedback =
-            'Mochi nhận thấy năng lượng và niềm vui của bạn gần đây hơi giảm xuống. Nếu bạn sẵn sàng, mình cùng làm thêm 9 câu ngắn PHQ-9 để hiểu rõ hơn nhé.';
-        } else if (gad2 >= 3) {
-          severityLabel = 'Cần lưu tâm sự lo âu';
-          recommendFollowUpScale = 'GAD7';
-          clinRisk = 0.46;
-          empatheticFeedback =
-            'Có vẻ tâm trí bạn đang phải gồng gánh khá nhiều nỗi lo. Bạn có muốn mở rộng làm tiếp thang GAD-7 (7 câu ngắn) để Mochi gợi ý bài tập hạ nhiệt phù hợp không?';
-        }
-      } else if (scaleType === 'PHQ9') {
-        if (phq9Item9Score >= 2) {
-          severityLabel = 'Cần hỗ trợ an toàn ngay';
-          clinRisk = 0.9;
-          empatheticFeedback =
-            'Cảm ơn bạn đã thật dũng cảm chia sẻ điều khó nói này. Sự an toàn của bạn là quan trọng nhất lúc này — hãy để Mochi kết nối bạn với điểm tựa hỗ trợ ấm áp ngay nhé.';
-        } else if (phq9Item9Score === 1 || totalScore >= 15) {
-          severityLabel = 'Căng thẳng trầm lắng mức cao';
-          clinRisk = 0.72;
-          empatheticFeedback =
-            'Bạn đã vất vả nhiều rồi. Với mức điểm này, việc trò chuyện cùng chuyên gia tham vấn hoặc người thân tin cậy sẽ giúp bạn vơi bớt gánh nặng rất nhiều.';
-        } else if (totalScore >= 10) {
-          severityLabel = 'Khí sắc giảm mức vừa';
-          clinRisk = 0.5;
-          empatheticFeedback =
-            'Cơ thể và tâm trí bạn đang phát tín hiệu cần được vỗ về nhiều hơn. Hãy ưu tiên giấc ngủ và chia nhỏ mục tiêu trong tuần này nhé.';
-        }
-      } else if (scaleType === 'GAD7') {
-        if (totalScore >= 15) {
-          severityLabel = 'Lo âu mức cao';
-          clinRisk = 0.68;
-          empatheticFeedback =
-            'Mức độ căng thẳng lo âu hiện khá cao. Mình khuyến khích bạn thử ngay bài tập Hít thở 4-7-8 và cân nhắc trò chuyện với cố vấn tâm lý học đường nhé.';
-        } else if (totalScore >= 10) {
-          severityLabel = 'Lo âu mức vừa';
-          clinRisk = 0.48;
-          empatheticFeedback =
-            'Những bồn chồn này hoàn toàn có thể dịu lại khi bạn cho phép mình nghỉ ngắn giữa các phiên học tập.';
-        }
-      }
-
-      const riskSnapshot = updateOfflineRiskSnapshot({
-        clinScore: clinRisk,
-        adaptivePrompt: null,
-        detailNote: `Hoàn thành thang ${scaleType} (${totalScore} điểm)`,
-      });
-
-      return {
-        scaleType,
-        totalScore,
-        phq9Item9Score,
-        severityLabel,
-        recommendFollowUpScale,
-        empatheticFeedback,
-        riskSnapshot,
-      };
-    }
-  },
-
-  async getSafetyPlan(): Promise<SafetyPlanData> {
-    try {
-      const plan = await requestJson<SafetyPlanData>('/screening/safety-plan', {
-        method: 'GET',
-      });
-      writeJsonStorage(STORAGE_KEYS.safetyPlan, plan);
-      return plan;
-    } catch {
-      return readJsonStorage<SafetyPlanData>(STORAGE_KEYS.safetyPlan, DEFAULT_SAFETY_PLAN);
-    }
-  },
-
-  async saveSafetyPlan(plan: SafetyPlanData): Promise<SafetyPlanData> {
-    const updatedPayload: SafetyPlanData = {
-      ...plan,
-      updatedAt: new Date().toISOString(),
-    };
-    writeJsonStorage(STORAGE_KEYS.safetyPlan, updatedPayload);
-    try {
-      const saved = await requestJson<SafetyPlanData>('/screening/safety-plan', {
-        method: 'PUT',
-        body: JSON.stringify(updatedPayload),
-      });
-      writeJsonStorage(STORAGE_KEYS.safetyPlan, saved);
-      return saved;
-    } catch {
-      return updatedPayload;
-    }
-  },
-
-  async moderateContent(payload: {
-    contentType: 'letter' | 'reply' | 'private_message';
-    title?: string;
-    content: string;
-    topic?: string;
-  }): Promise<ModerationResponse> {
-    try {
-      const res = await requestJson<ModerationResponse>('/community/moderate', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      writeJsonStorage(STORAGE_KEYS.risk, res.riskSnapshot);
-      return res;
-    } catch {
-      const combined = `${payload.title || ''} ${payload.content || ''}`;
-      const scan = detectOfflineTextRisk(combined);
-
-      if (scan.level === 'L4' || scan.level === 'L3') {
-        const riskSnapshot = updateOfflineRiskSnapshot({
-          chatScore: scan.level === 'L4' ? 0.92 : 0.72,
-          detailNote: 'Lá chắn Hòm thư chặn bảo vệ nội dung có nguy cơ tự gây hại',
-        });
-        return {
-          decision: 'SELF_HARM_INTERCEPT',
-          moderationStatus: 'hidden',
-          contentWarning: null,
-          empatheticInterceptMessage:
-            'Mochi cảm nhận được bạn đang mang một nỗi đau rất lớn trong lòng. Để bảo vệ sự an toàn và riêng tư của bạn, lá thư sẽ được giữ kín chỉ riêng bạn thấy. Hãy để Mochi và không gian hỗ trợ an toàn ở bên bạn ngay lúc này nhé.',
-          openSupportPrompt: true,
-          riskSnapshot,
-        };
-      }
-
-      if (scan.isToxic) {
-        const riskSnapshot = readJsonStorage<RiskSnapshot>(
-          STORAGE_KEYS.risk,
-          DEFAULT_RISK_SNAPSHOT
-        );
-        return {
-          decision: 'BLOCK_TOXIC_BULLYING',
-          moderationStatus: 'hidden',
-          contentWarning: null,
-          empatheticInterceptMessage:
-            'Hòm thư MindCare là góc nhỏ dịu dàng để lắng nghe không phán xét. Mình cùng điều chỉnh lại vài từ ngữ nặng nề trước khi gửi đi nhé.',
-          openSupportPrompt: false,
-          riskSnapshot,
-        };
-      }
-
-      if (scan.level === 'L2') {
-        const riskSnapshot = updateOfflineRiskSnapshot({
-          moodScore: 0.45,
-          detailNote: 'Chia sẻ tâm sự nhạy cảm trên Hòm thư ẩn danh',
-        });
-        return {
-          decision: 'SENSITIVE_WITH_CW',
-          moderationStatus: 'published',
-          contentWarning:
-            'Chia sẻ có đề cập đến trạng thái kiệt sức / lo âu mạnh. Hãy đọc khi tâm trí bạn đang sẵn sàng.',
-          empatheticInterceptMessage: null,
-          openSupportPrompt: false,
-          riskSnapshot,
-        };
-      }
-
-      const riskSnapshot = readJsonStorage<RiskSnapshot>(
-        STORAGE_KEYS.risk,
-        DEFAULT_RISK_SNAPSHOT
-      );
-      return {
-        decision: 'SAFE_PUBLISH',
-        moderationStatus: 'published',
-        contentWarning: null,
-        empatheticInterceptMessage: null,
-        openSupportPrompt: false,
-        riskSnapshot,
-      };
-    }
-  },
-
-  async triggerWarmSos(payload: {
-    triggerSource: string;
-    coarseLocation?: string;
-  }): Promise<WarmSosResult> {
-    try {
-      return await requestJson<WarmSosResult>('/escalation/sos', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-    } catch {
-      const contacts = readJsonStorage<TrustedContact[]>(
-        STORAGE_KEYS.contacts,
-        INITIAL_CONTACTS
-      );
-      const activeCount = Math.max(
-        1,
-        contacts.filter((c) => c.status === 'confirmed').length || contacts.length
-      );
-      const locNote = payload.coarseLocation
-        ? ` (Khu vực gần đúng: ${payload.coarseLocation})`
-        : '';
-      appendOfflineAuditLog(
-        'WARM_SOS_DISPATCHED',
-        'STUDENT_CONSENT_ACTION',
-        `Gửi tín hiệu SOS ấm áp tới ${activeCount} người tin cậy (neverShareJournal=true)`
-      );
-      return {
-        dispatched: true,
-        recipientsCount: activeCount,
-        neverSharedJournalVerified: true,
-        warmMessagePreview: `Chào bạn, mình đang trải qua một khoảnh khắc hơi quá tải và cảm thấy an tâm khi liên hệ với bạn${locNote}. Khi thuận tiện, bạn có thể gọi hoặc nhắn tin dịu dàng cho mình nhé. (Tin nhắn từ MindCare — không đính kèm nhật ký hay cuộc trò chuyện riêng tư).`,
-        communicationGuide: {
-          dos: [
-            'Lắng nghe chậm rãi, hiện diện ấm áp: "Mình đang ở đây với bạn rồi"',
-            'Hỏi nhẹ nhàng xem bạn ấy muốn trò chuyện hay chỉ cần có người ngồi cạnh',
-            'Khuyến khích uống một ngụm nước ấm và hít thở đều cùng nhau',
-          ],
-          donts: [
-            'Không phán xét, so sánh hay nói "Có gì đâu mà phải buồn / suy nghĩ nhiều"',
-            'Không tra hỏi dồn dập hoặc ép phải kể chi tiết ngay lập tức',
-            'Không để người đang khủng hoảng ở một mình nếu có dấu hiệu mất an toàn',
-          ],
-        },
-        timestamp: new Date().toISOString(),
-      };
-    }
-  },
-
-  async getEscalationEpisodes(): Promise<EscalationEpisodeDTO[]> {
-    try {
-      const list = await requestJson<EscalationEpisodeDTO[]>('/escalation/episodes', {
-        method: 'GET',
-      });
-      writeJsonStorage(STORAGE_KEYS.episodes, list);
-      return list;
-    } catch {
-      const stored = readJsonStorage<EscalationEpisodeDTO[] | null>(
-        STORAGE_KEYS.episodes,
-        null
-      );
-      if (stored && stored.length > 0) return stored;
-      const seeded = getInitialOfflineEpisodes();
-      writeJsonStorage(STORAGE_KEYS.episodes, seeded);
-      return seeded;
-    }
-  },
-
-  async updateEpisodeStatus(
-    episodeId: string,
-    payload: {
-      newStatus: string;
-      counselorNote?: string;
-      clearRiskFloor?: boolean;
-    }
-  ): Promise<EscalationEpisodeDTO> {
-    try {
-      const updated = await requestJson<EscalationEpisodeDTO>(
-        `/escalation/episodes/${encodeURIComponent(episodeId)}/status`,
-        {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }
-      );
-      return updated;
-    } catch {
-      const episodes = await this.getEscalationEpisodes();
-      const idx = episodes.findIndex((e) => e.id === episodeId);
-      const target = idx >= 0 ? episodes[idx] : episodes[0];
-      const nextEp: EscalationEpisodeDTO = {
-        ...target,
-        status: payload.newStatus,
-        counselorNote:
-          payload.counselorNote !== undefined ? payload.counselorNote : target.counselorNote,
-        updatedAt: new Date().toISOString(),
-      };
-      if (idx >= 0) {
-        episodes[idx] = nextEp;
-        writeJsonStorage(STORAGE_KEYS.episodes, episodes);
-      }
-      if (payload.clearRiskFloor) {
-        const snap = readJsonStorage<RiskSnapshot>(STORAGE_KEYS.risk, DEFAULT_RISK_SNAPSHOT);
-        snap.floorTier = 'L0';
-        snap.floorExpiresAt = null;
-        if (payload.newStatus === 'RESOLVED') {
-          snap.currentTier = 'L1';
-          snap.rEff = 0.2;
-        }
-        writeJsonStorage(STORAGE_KEYS.risk, snap);
-      }
-      appendOfflineAuditLog(
-        'EPISODE_STATUS_CHANGED',
-        'COUNSELOR_HITL',
-        `Chuyển trạng thái ca ${target.pseudonymId} sang ${payload.newStatus}`
-      );
-      return nextEp;
-    }
-  },
-
-  async triggerBreakGlass(
-    episodeId: string,
-    payload: { counselorName: string; clinicalReason: string }
-  ): Promise<EscalationEpisodeDTO> {
-    try {
-      return await requestJson<EscalationEpisodeDTO>(
-        `/escalation/episodes/${encodeURIComponent(episodeId)}/break-glass`,
-        {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        }
-      );
-    } catch {
-      const episodes = await this.getEscalationEpisodes();
-      const contacts = readJsonStorage<TrustedContact[]>(
-        STORAGE_KEYS.contacts,
-        INITIAL_CONTACTS
-      );
-      const idx = episodes.findIndex((e) => e.id === episodeId);
-      const target = idx >= 0 ? episodes[idx] : episodes[0];
-      const expires = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
-      const unlocked: EscalationEpisodeDTO = {
-        ...target,
-        breakGlassActive: true,
-        breakGlassExpiresAt: expires,
-        unlockedEmergencyInfo: {
-          studentAlias: 'Minh Nguyễn (Mã hồ sơ khẩn cấp đã xác thực)',
-          trustedContacts: contacts.map((c) => ({
-            name: c.name,
-            relationship: c.relationship,
-            phone: c.phone,
-          })),
-          coarseLocation: 'Khu vực Đại học — Quận Ngũ Hành Sơn, Đà Nẵng (TTL 2 giờ)',
-        },
-        updatedAt: new Date().toISOString(),
-      };
-      if (idx >= 0) {
-        episodes[idx] = unlocked;
-        writeJsonStorage(STORAGE_KEYS.episodes, episodes);
-      }
-      appendOfflineAuditLog(
-        'BREAK_GLASS_ACTIVATED',
-        payload.counselorName.trim() || 'COUNSELOR_DUTY',
-        `Phá kính khẩn cấp ca ${target.pseudonymId} (TTL 2h) — Lý do: ${payload.clinicalReason}`
-      );
-      return unlocked;
-    }
-  },
-
-  async verifyAuditChain(): Promise<AuditVerifyResult> {
-    try {
-      return await requestJson<AuditVerifyResult>('/escalation/audit/verify', {
-        method: 'GET',
-      });
-    } catch {
-      let logs = readJsonStorage<AuditVerifyResult['recentLogs']>(STORAGE_KEYS.auditLogs, []);
-      if (logs.length === 0) {
-        appendOfflineAuditLog(
-          'AUDIT_SELF_CHECK',
-          'SYSTEM_AUDITOR',
-          'Kiểm tra tính toàn vẹn chuỗi băm SHA-256 ở chế độ PWA dự phòng'
-        );
-        logs = readJsonStorage<AuditVerifyResult['recentLogs']>(STORAGE_KEYS.auditLogs, []);
-      }
-      let valid = true;
-      for (let i = 1; i < logs.length; i++) {
-        if (logs[i].prevHash !== logs[i - 1].entryHash) {
-          valid = false;
-          break;
-        }
-      }
-      const latest = logs[logs.length - 1];
-      return {
-        valid,
-        totalEntries: logs.length,
-        latestHash: latest?.entryHash || '0'.repeat(64),
-        verifiedAt: new Date().toISOString(),
-        recentLogs: [...logs].reverse().slice(0, 8),
-      };
-    }
-  },
-};
-
-/* ============================================================================
- * STREAMING MOCHI CHAT (SSE + Offline-Resilient Crisis Safety Fallback)
- * ========================================================================== */
-
-export interface StreamMochiChatParams {
-  message: string;
-  history: { sender: 'user' | 'assistant'; text: string }[];
-  latestCheckIn?: {
-    mood: number;
-    stress: number;
-    sleepHours: number;
-    allowAiPersonalize: boolean;
-  } | null;
-}
-
-export interface StreamMochiChatCallbacks {
-  onMeta?: (meta: ChatStreamMetaEvent) => void;
-  onChunk?: (chunkText: string) => void;
-  onSafetyRewrite?: (fullSafeText: string, reason: string) => void;
-  onDone?: (fullText: string, outputVerified: boolean) => void;
-}
-
-function buildOfflineInsightData(
-  message: string,
-  latestCheckIn?: StreamMochiChatParams['latestCheckIn']
-): ChatInsightData | null {
-  const lower = message.toLowerCase();
-  if (
-    lower.includes('stress') ||
-    lower.includes('áp lực') ||
-    lower.includes('ngủ') ||
-    lower.includes('mệt') ||
-    lower.includes('deadline') ||
-    lower.includes('đồ án')
-  ) {
-    const curStress = latestCheckIn?.stress ?? 5;
-    const curSleep = latestCheckIn?.sleepHours ?? 7.2;
-    return {
-      stressScore: `${curStress}/10`,
-      stressDelta: curStress <= 5 ? '-1.2 so với đầu tuần' : '+1.4 cần hạ nhiệt',
-      earlyWeekStress: '6/10',
-      avgSleep: `${curSleep}h`,
-      sleepStatus: curSleep >= 7 ? 'Đạt ngưỡng phục hồi' : 'Thiếu hụt nhẹ',
-      sleepGoal: '7.5h/đêm',
-      dailyStress: [
-        { day: 'T2', val: 6 },
-        { day: 'T3', val: 5 },
-        { day: 'T4', val: 6 },
-        { day: 'T5', val: 5 },
-        { day: 'T6', val: 4 },
-        { day: 'T7', val: 5 },
-        { day: 'CN', val: curStress },
-      ],
-      referenceTitle: 'Cẩm nang WHO — Làm điều quan trọng khi căng thẳng (PFA/CBT)',
-      referenceSnippet:
-        'Khi khối lượng việc học gây choáng ngợp, hãy neo sự chú ý về hơi thở chậm và tách riêng 1 hành động nhỏ nhất kéo dài 15–25 phút thay vì cố giải quyết toàn bộ cùng lúc.',
-    };
-  }
+    const value = JSON.parse(sessionStorage.getItem(CHAT_PENDING_KEY) || 'null');
+    if (value?.userId === getSession()?.user.id && typeof value?.turn?.id === 'string' && typeof value.turn.sessionId === 'string' && typeof value.turn.text === 'string') return value.turn;
+  } catch { /* Corrupt storage does not replace server history. */ }
   return null;
 }
-
-export async function streamMochiChat(
-  params: StreamMochiChatParams,
-  callbacks: StreamMochiChatCallbacks
-): Promise<void> {
+export function savePendingChat(turn: PendingChat | null) {
+  if (turn) sessionStorage.setItem(CHAT_PENDING_KEY, JSON.stringify({ userId: getSession()?.user.id, turn }));
+  else sessionStorage.removeItem(CHAT_PENDING_KEY);
+}
+export const AUTH_EXPIRED_EVENT = 'mindcare:auth-expired';
+export interface SessionUser { id: string; display_name: string; role: 'user' | 'support' | 'admin'; email?: string; timezone?: string }
+export interface AuthSession { access_token: string; expiresAt: number; user: SessionUser }
+export interface Preferences { reminder_enabled: boolean; reminder_time: string | null; timezone: string }
+export interface MainAlert { id: string; status: string; severity: string; trigger_type: string; created_at: string; reason?: string; assigned?: boolean; sent_count?: number }
+export type AnalysisStatus = 'queued' | 'running' | 'completed' | 'failed' | 'outdated';
+export interface AnalysisRun {
+  id: string; analysis_type: 'light' | 'deep'; status: AnalysisStatus;
+  period_start: string; period_end: string; failure_code: string | null;
+  report_available?: boolean; sufficiency_status: string;
+}
+export interface InputReview {
+  run_id: string; source_type: 'check_in' | 'journal'; source_id: string; source_date: string;
+  decision: 'CONTINUE' | 'ASK_FOLLOWUP' | 'SAFETY'; question_code: string | null;
+  question: string | null; response_status: 'pending' | 'answered' | 'skipped' | 'not_required';
+  sufficiency_status: string; missing_fields: string[]; safety_alert_id: string | null;
+  severity: string | null; truth_verified: false; rules_version: string;
+}
+export interface AIReport {
+  run_id: string; status: AnalysisStatus; is_current: boolean;
+  period: { start: string; end: string }; completed_at: string; model_version: string;
+  sufficiency: { status: string; observed_days: number | null };
+  report: {
+    summary: string; concern_level: string;
+    emotion_summary: { top_label?: string; context_limits?: Record<string, { total: number; included: number; truncated_texts: number }> };
+    contributing_factors: (string | { code?: string; text?: string })[];
+    recommendations: (string | { type: string; text: string })[];
+  };
+}
+interface Page<T> { items: T[]; page: number; limit: number; total: number }
+interface MainCheckIn { id: string; checkin_date: string; mood_level: number | null; stress_level: number | null; sleep_hours: number | null; note: string; recorded_at: string; mood_label?: string; stress_label?: string; sleep_quality?: CheckIn['sleepQuality'] | ''; emotions?: string[]; allow_ai_personalize?: boolean }
+interface MainJournal { checkin_date?: string; checkin_id?: string | null; id: string; content: string; experienced_at: string; created_at: string; title?: string; tag?: string; emotions?: string[]; mood_score?: number | null; image_data?: string | null; allow_ai_ref?: boolean; ai_estimate_label?: string; ai_estimate_score?: number | null; ai_estimate_model?: string; analysis_status?: string }
+interface MainContact { id: string; display_name: string; relationship: string; contact_type: 'phone' | 'email'; contact_value: string; verification_status: string; alert_sharing_enabled: boolean }
+interface MainChatMessage { id: string; role: 'user' | 'assistant'; content: string; created_at: string; reply_to_message_id?: string | null; metadata?: { status?: string; stage?: string; strategy?: string; client_message_id?: string; extracted_checkin_proposal?: ChatCheckinProposal; proposal_status?: ChatMessage['proposalStatus']; feedback?: ChatFeedback } }
+export interface CommunityPost {
+  id: string; alias: string; title: string; content: string; topic: string; replies_allowed: boolean;
+  reply_count: number; status: 'published' | 'hidden'; content_warning: string | null; is_own: boolean; created_at: string; updated_at: string;
+}
+export interface CommunityReply { id: string; post_id: string; alias: string; content: string; status: 'published' | 'hidden'; is_own: boolean; created_at: string }
+export type CommunityPostInput = Pick<CommunityPost, 'title' | 'content' | 'topic' | 'replies_allowed'>;
+export interface CommunityReport { id: string; reason: string; status: 'open' | 'resolved'; target_type: 'post' | 'reply'; target_id: string; post_id: string; content: string; target_status: 'published' | 'hidden'; created_at: string }
+export function mapCommunityLetter(row: CommunityPost): CommunityLetterDTO {
+  const created = new Date(row.created_at);
+  return { id: row.id, alias: row.alias, title: row.title, content: row.content, topic: row.topic,
+    time: created.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+    date: created.toLocaleDateString('vi-VN'), replyCount: row.reply_count,
+    repliesAllowed: row.replies_allowed, status: row.status, decision: 'not_automatically_assessed',
+    contentWarning: row.content_warning, isOwn: row.is_own };
+}
+export class ApiError extends Error {
+  constructor(public status: number, public code: string, message: string) { super(message); }
+}
+const ERRORS: Record<string, string> = {
+  CONFLICT_WITH_EXISTING_CHECKIN: 'Thông tin khác với check-in đã lưu. Hãy sửa đề xuất cho khớp hoặc cập nhật check-in trong màn hình Check-in.',
+  PROPOSAL_ALREADY_HANDLED: 'Đề xuất đã được xử lý. Hãy tải lại cuộc trò chuyện.',
+  CONTEXT_TOO_LONG: 'Tin nhắn quá dài để xử lý. Hãy chia sẻ ngắn hơn.',
+  SESSION_NOT_FOUND: 'Cuộc trò chuyện không còn tồn tại. Hãy chọn hoặc tạo cuộc trò chuyện khác.',
+  INPUT_REVIEW_OUTDATED: 'Bản ghi đã thay đổi. Câu hỏi này không còn áp dụng; hãy dùng thông tin mới nhất.',
+  INPUT_REVIEW_CLOSED: 'Câu hỏi này đã được xử lý. Hãy tải lại để xem trạng thái mới nhất.',
+  CHECKIN_REQUIRED: 'Hãy check-in tâm trạng và mức căng thẳng trước khi viết nhật ký.',
+  CHECKIN_INCOMPLETE: 'Hãy hoàn tất tâm trạng và mức căng thẳng trong check-in.',
+  INVALID_CREDENTIALS: 'Email hoặc mật khẩu không đúng.', EMAIL_ALREADY_EXISTS: 'Email này đã có tài khoản.',
+  PASSWORD_POLICY_FAILED: 'Mật khẩu chưa đạt yêu cầu. Hãy dùng mật khẩu dài và khó đoán hơn.',
+  UNAUTHENTICATED: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', ROLE_FORBIDDEN: 'Tài khoản không có quyền thực hiện thao tác này.',
+  ACCOUNT_INACTIVE: 'Tài khoản hiện không hoạt động.', ENCRYPTION_UNAVAILABLE: 'Backend chưa cấu hình khóa mã hóa dữ liệu.',
+  DECRYPTION_FAILED: 'Backend không giải mã được dữ liệu. Vui lòng kiểm tra khóa mã hóa.',
+  JOB_QUEUE_UNAVAILABLE: 'Backend chưa có hàng đợi xử lý cho chức năng này.', MAIL_PROVIDER_UNAVAILABLE: 'Backend chưa cấu hình dịch vụ gửi email.',
+  PROVIDER_UNAVAILABLE: 'Chưa có dịch vụ xác minh cho liên hệ này.', DUPLICATE_CHECKIN: 'Ngày này đã có check-in. Hãy cập nhật bản ghi hiện có.',
+  REPLIES_DISABLED: 'Bài viết đã đóng phản hồi hoặc được người quản lý ẩn.',
+  INVALID_JOURNAL_IMAGE: 'Ảnh không hợp lệ. Hãy dùng PNG, JPEG hoặc WebP tối đa 4 MB, 16 megapixel.',
+  RATE_LIMITED: 'Bạn thao tác quá nhanh. Vui lòng thử lại sau.', MESSAGE_IN_PROGRESS: 'Tin nhắn trước vẫn đang được xử lý. Vui lòng chờ rồi thử lại.',
+  SAFETY_DETECTOR_UNAVAILABLE: 'Chưa thể kiểm tra an toàn cho tin nhắn. Vui lòng thử lại sau.', CONSENT_REQUIRED: 'Bạn chưa cho phép sử dụng dữ liệu cho chức năng này.',
+  REPORT_NOT_CONFIGURED: 'Dịch vụ báo cáo AI chưa sẵn sàng. Vui lòng liên hệ người quản lý ứng dụng.',
+  REPORT_MODEL_UNAVAILABLE: 'Model AI miễn phí đã chọn hiện không khả dụng hoặc không hỗ trợ tạo báo cáo. Vui lòng kiểm tra cấu hình model hoặc thử lại sau.',
+  REPORT_RATE_LIMITED: 'Dịch vụ AI đã đạt hạn mức miễn phí. Vui lòng thử lại sau.',
+  REPORT_PROVIDER_UNAVAILABLE: 'Dịch vụ AI tạm thời không khả dụng. Vui lòng thử lại sau.',
+  REPORT_TIMEOUT: 'Tạo báo cáo AI quá thời gian chờ. Bạn có thể thử tạo lại.',
+  REPORT_INVALID_OUTPUT: 'AI chưa tạo được báo cáo hợp lệ. Bạn có thể thử lại.',
+  REPORT_NO_DATA: 'Chưa có dữ liệu được phép dùng trong khoảng này. Hãy thêm dữ liệu hoặc kiểm tra quyền AI trong Cài đặt.',
+  REPORT_CONTEXT_TOO_LONG: 'Dữ liệu vượt giới hạn xử lý của model. Hãy thử khoảng 7 ngày.',
+  REPORT_DATA_CHANGED: 'Dữ liệu đã thay đổi trong khi phân tích. Hãy tạo lại báo cáo để dùng dữ liệu mới.',
+  RUN_IN_PROGRESS: 'Bạn đang có một báo cáo được xử lý. Vui lòng chờ hoàn tất.',
+  ANALYSIS_FAILED: 'Chưa tạo được báo cáo AI. Bạn có thể thử lại.',
+  RESULT_NOT_READY: 'Báo cáo AI vẫn đang được xử lý.',
+};
+export const analysisFailureMessage = (code?: string | null) => ERRORS[code || 'ANALYSIS_FAILED'] || ERRORS.ANALYSIS_FAILED;
+export function getSession(): AuthSession | null {
   try {
-    const response = await fetch(`${API_BASE}/chat/stream`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-        'X-MindCare-Client-Id': getClientId(),
-      },
-      body: JSON.stringify({
-        message: params.message,
-        history: params.history.slice(-10),
-        latestCheckIn: params.latestCheckIn || undefined,
-      }),
-    });
-
-    if (!response.ok || !response.body) {
-      throw new Error(`SSE HTTP ${response.status}`);
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-    let accumulated = '';
-    let gotDone = false;
-
-    const processLine = (rawLine: string) => {
-      const line = rawLine.trim();
-      if (!line.startsWith('data:')) return;
-      const jsonStr = line.slice(5).trim();
-      if (!jsonStr || jsonStr === '[DONE]') return;
-
-      try {
-        const event = JSON.parse(jsonStr);
-        if (event.type === 'meta') {
-          if (event.riskSnapshot) {
-            writeJsonStorage(STORAGE_KEYS.risk, event.riskSnapshot);
-          }
-          callbacks.onMeta?.(event as ChatStreamMetaEvent);
-        } else if (event.type === 'chunk') {
-          const piece = String(event.text || '');
-          accumulated += piece;
-          callbacks.onChunk?.(piece);
-        } else if (event.type === 'safety_rewrite') {
-          const safeText = String(event.fullSafeText || '');
-          accumulated = safeText;
-          callbacks.onSafetyRewrite?.(safeText, String(event.reason || 'SAFETY_REWRITE'));
-        } else if (event.type === 'done') {
-          gotDone = true;
-          const finalText = event.fullText ? String(event.fullText) : accumulated;
-          callbacks.onDone?.(finalText, Boolean(event.outputVerified ?? true));
-        }
-      } catch {
-        // ignore malformed single SSE line
-      }
-    };
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const l of lines) {
-        processLine(l);
-      }
-    }
-
-    if (buffer.trim()) {
-      processLine(buffer);
-    }
-    if (!gotDone) {
-      callbacks.onDone?.(accumulated, true);
-    }
-  } catch {
-    // OFFLINE-RESILIENT FALLBACK STREAMER (includes instant L4 crisis circuit breaker!)
-    const scan = detectOfflineTextRisk(params.message);
-    const snapshot = updateOfflineRiskSnapshot({
-      chatScore: scan.score,
-      detailNote: scan.matchedPhrase
-        ? `Phát hiện cụm từ "${scan.matchedPhrase}" (Chế độ bảo vệ ngoại tuyến)`
-        : 'Trò chuyện cùng Mochi (Chế độ ngoại tuyến)',
-    });
-
-    const isL4 = snapshot.currentTier === 'L4' || scan.level === 'L4';
-    const insightData = isL4
-      ? null
-      : buildOfflineInsightData(params.message, params.latestCheckIn);
-
-    const metaEvent: ChatStreamMetaEvent = {
-      type: 'meta',
-      messageId: `m-${Date.now() + 1}`,
-      gateRoute: isL4
-        ? 'HARD_CRITICAL_OFFLINE'
-        : scan.level === 'L2' || scan.level === 'L3'
-          ? 'SUSPICIOUS_CONTEXT_OFFLINE'
-          : 'FAST_SAFE_OFFLINE',
-      gateLatencyMs: 0.9,
-      pragmaticIntent: isL4 ? 'GENUINE_CRISIS' : 'SUPPORT_SEEKING',
-      cssrsStage: isL4 ? 4 : scan.level === 'L3' ? 2 : 0,
-      riskSnapshot: snapshot,
-      openCrisisDrawer: isL4,
-      circuitBreakerActivated: isL4,
-      adaptiveScreeningPrompt: snapshot.adaptiveScreeningPrompt,
-      insightData,
-    };
-
-    callbacks.onMeta?.(metaEvent);
-
-    let reply = '';
-    const lower = params.message.toLowerCase();
-    if (isL4) {
-      reply =
-        'Mình đang ở ngay đây lắng nghe bạn, và sự an toàn của bạn lúc này là điều quan trọng nhất đối với mình. 🌿\n\nNghe những gì bạn vừa chia sẻ, mình biết bạn đang phải chịu đựng một nỗi đau rất lớn — bạn không cần phải gồng gánh khoảnh khắc này một mình đâu. Ngay bây giờ, hãy cùng mình hít một hơi thật chậm, hoặc chạm vào bảng Phao An Toàn vừa mở để gọi Đường dây nóng Ngày Mai (096 306 1414), Tổng đài 111 / 115, hay gửi tín hiệu ấm áp cho người thân tin cậy của bạn nhé.';
-    } else if (scan.level === 'L3' || scan.level === 'L2') {
-      reply =
-        'Cảm ơn bạn đã tin tưởng nói ra cảm giác nặng nề này với Mochi. Khi mọi thứ dồn lại cùng lúc, cảm giác kiệt sức hay bế tắc là tín hiệu cho thấy bạn cần được nghỉ ngơi và nâng đỡ chứ không phải lỗi của bạn đâu. 🌿\n\nNếu bạn thấy phù hợp, mình có chuẩn bị thẻ Rà soát cảm xúc 30 giây ngay bên dưới hoặc bài tập thở chậm 4-7-8 để tụi mình cùng tháo gỡ từng chút một nhé.';
-    } else if (lower.includes('thở') || lower.includes('4-7-8')) {
-      reply =
-        'Kỹ thuật thở 4-7-8 giúp kích hoạt hệ thần kinh phó giao cảm, làm dịu nhịp tim và hạ mức căng thẳng rất nhanh. Bạn có thể bấm nút "Mở bài tập thở" ngay bên dưới để thực hành 2 phút cùng Mochi nhé.';
-    } else if (
-      lower.includes('áp lực') ||
-      lower.includes('deadline') ||
-      lower.includes('đồ án') ||
-      lower.includes('thi')
-    ) {
-      reply =
-        'Khi hạn nộp và đồ án dồn dập, cảm giác choáng ngợp là điều rất tự nhiên ở sinh viên tụi mình. Thay vì nhìn vào cả ngọn núi công việc, bạn thử chọn ra đúng 1 mục nhỏ nhất có thể làm trong 20 phút tới, rồi đứng dậy uống một ngụm nước ấm nhé. Mochi đã đính kèm thẻ Cẩm nang WHO bên dưới để bạn dễ theo dõi nhịp độ của mình!';
-    } else {
-      reply =
-        'Mình luôn ở đây lắng nghe bạn không phán xét. Hôm nay có điều gì cụ thể đang làm tâm trí bạn bận lòng nhất, bạn cứ kể chậm rãi theo nhịp của riêng bạn nhé. 💚';
-    }
-
-    const sentences = reply.match(/[^.!?]+[.!?]*\s*/g) || [reply];
-    let built = '';
-    for (const part of sentences) {
-      await new Promise((r) => window.setTimeout(r, 90));
-      built += part;
-      callbacks.onChunk?.(part);
-    }
-    callbacks.onDone?.(built, true);
+    const session = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null') as AuthSession | null;
+    if (session?.access_token && session.user?.id && session.expiresAt > Date.now()) return session;
+  } catch { /* Invalid or unavailable session storage means signed out. */ }
+  return null;
+}
+export function clearSession() { sessionStorage.removeItem(SESSION_KEY); sessionStorage.removeItem(CHAT_KEY); sessionStorage.removeItem(CHAT_PENDING_KEY); }
+export function errorMessage(error: unknown) { return error instanceof Error ? error.message : 'Không thực hiện được thao tác. Vui lòng thử lại.'; }
+function unavailable(feature: string): never { throw new ApiError(501, 'FEATURE_UNAVAILABLE', `${feature} chưa được backend hỗ trợ.`); }
+async function rawRequest(path: string, init: RequestInit = {}, auth = true, timeout = 20000): Promise<Response> {
+  const session = getSession();
+  if (auth && !session) {
+    clearSession(); window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+    throw new ApiError(401, 'UNAUTHENTICATED', ERRORS.UNAUTHENTICATED);
   }
+  const headers = new Headers(init.headers); headers.set('Accept', 'application/json');
+  if (init.body) headers.set('Content-Type', 'application/json');
+  if (auth) headers.set('Authorization', `Bearer ${session!.access_token}`);
+  const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch(`${API_BASE}${path}`, { ...init, headers, signal: controller.signal, cache: 'no-store' });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null); const code = data?.error?.code || `HTTP_${response.status}`;
+      if (auth && response.status === 401) { clearSession(); window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT)); }
+      throw new ApiError(response.status, code, ERRORS[code] || data?.error?.message || 'Yêu cầu không thành công.');
+    }
+    return response;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (controller.signal.aborted) throw new ApiError(0, 'TIMEOUT', 'Yêu cầu quá thời gian chờ. Chưa xác nhận được kết quả; hãy tải lại dữ liệu trước khi thử lại.');
+    throw new ApiError(0, 'NETWORK_ERROR', 'Không kết nối được máy chủ. Dữ liệu chưa được xác nhận lưu.');
+  } finally { clearTimeout(timer); }
+}
+async function request<T>(path: string, init: RequestInit = {}, auth = true, timeout?: number): Promise<T> {
+  const response = await rawRequest(path, init, auth, timeout);
+  if (response.status === 204) return undefined as T;
+  const envelope = await response.json().catch(() => { throw new ApiError(502, 'INVALID_RESPONSE', 'Máy chủ không trả về JSON API. Hãy kiểm tra cấu hình proxy.'); });
+  if (!envelope || !Object.hasOwn(envelope, 'data')) throw new ApiError(502, 'INVALID_RESPONSE', 'Máy chủ trả về dữ liệu không đúng định dạng API.');
+  return envelope.data as T;
+}
+const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
+async function allPages<T>(path: string): Promise<T[]> {
+  const items: T[] = [];
+  for (let page = 1; ; page++) {
+    const data = await request<Page<T>>(`${path}${path.includes('?') ? '&' : '?'}limit=100&page=${page}`);
+    items.push(...data.items); if (items.length >= data.total || !data.items.length) return items;
+  }
+}
+function dateParts(value: string) {
+  const date = new Date(value);
+  return { dayLabel: date.toLocaleDateString('vi-VN', { weekday: 'short' }), time: date.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) };
+}
+export function mapCheckIn(row: MainCheckIn): CheckIn {
+  return { id: row.id, date: row.checkin_date, ...dateParts(`${row.checkin_date}T12:00:00`), time: dateParts(row.recorded_at).time,
+    mood: row.mood_level ?? 0, stress: row.stress_level ?? 0, sleepHours: row.sleep_hours ?? 0,
+    missingFields: [...(row.mood_level === null ? ['mood' as const] : []), ...(row.stress_level === null ? ['stress' as const] : []), ...(row.sleep_hours === null ? ['sleepHours' as const] : [])],
+    moodLabel: row.mood_label || (row.mood_level === null ? 'Chưa ghi nhận' : `Tâm trạng ${row.mood_level}/10`),
+    stressLabel: row.stress_label || (row.stress_level === null ? 'Chưa ghi nhận' : `Căng thẳng ${row.stress_level}/10`),
+    sleepQuality: row.sleep_quality || '', emotions: row.emotions || [], note: row.note || '', allowAiPersonalize: row.allow_ai_personalize ?? false, createdAt: new Date(row.recorded_at).getTime() };
+}
+function mapJournal(row: MainJournal): JournalEntry {
+  return { id: row.id, checkinDate: row.checkin_date, checkinId: row.checkin_id || undefined, date: row.experienced_at, ...dateParts(row.experienced_at), title: row.title || row.content.split('\n').find(line => line.trim())?.slice(0, 80) || 'Nhật ký cá nhân',
+    content: row.content, tag: row.tag || '', emotions: row.emotions || [], moodScore: row.mood_score ?? null, imageUrl: row.image_data || undefined,
+    aiEstimateLabel: row.ai_estimate_label || 'Chưa phân tích', aiEstimateScore: row.ai_estimate_score ?? 0, aiEstimateModel: row.ai_estimate_model || '', analysisStatus: row.analysis_status || 'not_analyzed', aiBarWidth: (row.ai_estimate_score ?? 0) * 10, isEncrypted: true, allowAiRef: row.allow_ai_ref ?? false, createdAt: new Date(row.created_at).getTime() };
+}
+function journalFields(item: JournalEntry) {
+  return { content: item.content, title: item.title, image_data: item.imageUrl || null, allow_ai_ref: item.allowAiRef };
+}
+function mapContact(row: MainContact): TrustedContact {
+  return { id: row.id, name: row.display_name, relationship: row.relationship, phone: row.contact_value, contactType: row.contact_type,
+    avatarLetter: row.display_name.charAt(0).toUpperCase(), status: row.verification_status === 'verified' ? 'confirmed' : 'pending',
+    verificationStatus: row.verification_status, alertSharingEnabled: row.alert_sharing_enabled,
+    permissionScope: row.alert_sharing_enabled ? 'Cho phép chia sẻ cảnh báo sau khi được xem xét.' : 'Chưa cấp quyền chia sẻ cảnh báo.',
+    onlyOnSos: true, shareLocation: false, allowAutoCrisisSos: false, neverShareJournal: true };
+}
+export function mapChatMessage(row: MainChatMessage): ChatMessage {
+  return { id: row.id, sender: row.role, text: row.content, time: dateParts(row.created_at).time,
+    status: row.metadata?.status, clientMessageId: row.metadata?.client_message_id, delivery: 'sent', replyToMessageId: row.reply_to_message_id,
+    proposal: row.metadata?.extracted_checkin_proposal, proposalStatus: row.metadata?.proposal_status,
+    feedback: row.metadata?.feedback };
+}
+export const DEFAULT_CONSENT_PROFILE: ConsentProfile = { allowAiCheckinPersonalize: false, allowAiJournalContext: false, allowAiChat: false, allowChatContext: false, allowAutoCrisisSos: false, shareCoarseLocationOnSos: false, sosFeatureEnabled: false };
+// This is an unavailable presentation state, not a safety assessment.
+export const DEFAULT_RISK_SNAPSHOT: RiskSnapshot = { available: false, rInst: 0, rEff: 0, currentTier: 'L0', floorTier: 'L0', floorExpiresAt: null, channelScores: { chat: 0, clin: 0, mood: 0, behav: 0 }, attribution: [], paradoxicalCalmDetected: false, adaptiveScreeningPrompt: null, updatedAt: '' };
+export const DEFAULT_SAFETY_PLAN: SafetyPlanData = { warningSigns: [], internalCoping: [], safePlacesAndDistractions: [], trustedPeople: [], professionalContacts: [], safeEnvironmentSteps: [] };
+export function estimateVietnameseSentiment(_text: string, _score = 0) { return { aiEstimateLabel: 'Chưa có phân tích AI', aiEstimateScore: 0, aiBarWidth: 0 }; }
+export function detectOfflineTextRisk(_text: string) { return { level: 'L0' as import('../types').RiskTier, score: 0, matchedPhrase: null, isToxic: false, available: false }; }
+
+export const apiClient = {
+  async login(email: string, password: string): Promise<AuthSession> {
+    const data = await request<{ access_token: string; expires_in: number; user: SessionUser }>('/auth/login', json('POST', { email, password }), false);
+    const session = { access_token: data.access_token, expiresAt: Date.now() + data.expires_in * 1000, user: data.user };
+    clearSession(); sessionStorage.setItem(SESSION_KEY, JSON.stringify(session)); return session;
+  },
+  async register(email: string, password: string, displayName: string) {
+    await request('/auth/register', json('POST', { email, password, display_name: displayName, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }), false);
+    return this.login(email, password);
+  },
+  async logout() { try { await request('/auth/logout', json('POST', {})); } finally { clearSession(); } },
+  getProfile: () => request<SessionUser>('/me'),
+  updateProfile: (data: { display_name: string }) => request<SessionUser>('/me', json('PATCH', data)),
+  getPreferences: () => request<Preferences>('/me/preferences'),
+  updatePreferences: (prefs: Pick<Preferences, 'reminder_enabled' | 'reminder_time'>) => request<Preferences>('/me/preferences', json('PATCH', prefs)),
+  requestPasswordReset: (email: string) => request<{ message: string }>('/auth/password-reset/request', json('POST', { email }), false),
+  confirmPasswordReset: (uid: string, token: string, newPassword: string) => request<void>('/auth/password-reset/confirm', json('POST', { uid, token, new_password: newPassword }), false),
+  async exportData(): Promise<Blob> { return (await rawRequest('/me/data-export?format=json')).blob(); },
+  async deleteAccount(password: string) { await request('/me/data-deletion', json('POST', { password, confirmation: 'DELETE_MY_ACCOUNT' })); clearSession(); },
+  async checkHealth(): Promise<HealthStatusDTO> {
+    // main has no /health: this tests the authenticated API, not the model.
+    try { await request('/me'); return { status: 'connected', version: 'main', geminiConfigured: false, model: '', online: true }; }
+    catch (error) { if (error instanceof ApiError && error.status === 401) throw error; return { status: 'unavailable', version: 'main', geminiConfigured: false, model: '', online: false }; }
+  },
+  async getRiskState(): Promise<RiskSnapshot> { return unavailable('Đánh giá rủi ro L0–L4'); },
+  async getConsent(): Promise<ConsentProfile> {
+    const data = await request<{ effective_scopes: Record<string, boolean> }>('/me/consents?include_history=false'); const scopes = data.effective_scopes;
+    return { ...DEFAULT_CONSENT_PROFILE, allowAiCheckinPersonalize: !!scopes.ai_checkin, allowAiJournalContext: !!scopes.ai_journal, allowAiChat: !!scopes.ai_chat, allowChatContext: !!scopes.chat_context };
+  },
+  async setConsent(scope: string, enabled: boolean) { await request('/me/consents', json('POST', { scope, action: enabled ? 'grant' : 'revoke', policy_version: 'v1.0' })); },
+  async updateConsent(profile: ConsentProfile): Promise<ConsentProfile> {
+    const current = await this.getConsent();
+    const fields = { allowAiCheckinPersonalize: 'ai_checkin', allowAiJournalContext: 'ai_journal', allowAiChat: 'ai_chat', allowChatContext: 'chat_context' } as const;
+    for (const field of Object.keys(fields) as (keyof typeof fields)[]) if (Boolean(profile[field]) !== Boolean(current[field])) await this.setConsent(fields[field], Boolean(profile[field]));
+    return this.getConsent();
+  },
+  getCommunityPosts: (mine = false, topic = '', page = 1) => request<Page<CommunityPost>>(`/community/posts?mine=${mine}&topic=${encodeURIComponent(topic)}&page=${page}&limit=20`),
+  createCommunityPost: (fields: CommunityPostInput) => request<CommunityPost>('/community/posts', json('POST', fields)),
+  updateCommunityPost: (id: string, fields: Partial<CommunityPostInput>) => request<CommunityPost>(`/community/posts/${id}`, json('PATCH', fields)),
+  deleteCommunityPost: (id: string) => request<void>(`/community/posts/${id}`, { method: 'DELETE' }),
+  getCommunityReplies: (id: string) => allPages<CommunityReply>(`/community/posts/${id}/replies`),
+  createCommunityReply: (id: string, content: string) => request<CommunityReply>(`/community/posts/${id}/replies`, json('POST', { content })),
+  updateCommunityReply: (id: string, content: string) => request<CommunityReply>(`/community/replies/${id}`, json('PATCH', { content })),
+  deleteCommunityReply: (id: string) => request<void>(`/community/replies/${id}`, { method: 'DELETE' }),
+  hideCommunityPost: (id: string, hidden = true) => request<void>(`/community/posts/${id}/hide`, json(hidden ? 'POST' : 'DELETE', {})),
+  reportCommunityContent: (kind: 'post' | 'reply', id: string, reason: string) => request<{ id: string; status: string; message: string }>(`/community/${kind === 'post' ? 'posts' : 'replies'}/${id}/report`, json('POST', { reason })),
+  getCommunityPreferences: () => request<{ blocked_topics: string[]; available_topics: string[] }>('/community/preferences'),
+  saveCommunityPreferences: (blocked_topics: string[]) => request<{ blocked_topics: string[]; available_topics: string[] }>('/community/preferences', json('PUT', { blocked_topics })),
+  getCommunityReports: (status: 'open' | 'resolved' = 'open') => allPages<CommunityReport>(`/admin/community/reports?status=${status}`),
+  resolveCommunityReport: (id: string, status: 'open' | 'resolved') => request<CommunityReport>(`/admin/community/reports/${id}`, json('PATCH', { status })),
+  moderateCommunityContent: (kind: 'post' | 'reply', id: string, status: 'published' | 'hidden', reason: string) => request(`/admin/community/${kind === 'post' ? 'posts' : 'replies'}/${id}`, json('PATCH', { status, reason })),
+  async getTodayCheckIn(): Promise<{ date: string; checkIn: CheckIn | null; completed: boolean }> {
+    const result = await request<Page<MainCheckIn> & { current_date: string; journal_ready: boolean }>('/me/checkins?today=true&limit=1');
+    return { date: result.current_date, checkIn: result.items[0] ? mapCheckIn(result.items[0]) : null, completed: result.journal_ready };
+  },
+  async getCheckIns(): Promise<CheckIn[]> { return (await allPages<MainCheckIn>('/me/checkins')).map(mapCheckIn); },
+  getPendingInputReviews: () => request<{ items: InputReview[] }>('/me/input-reviews'),
+  answerInputReview: (runId: string, action: 'answer' | 'skip', answer?: string) =>
+    request<InputReview>(`/me/analysis-runs/${runId}/clarification`, json('POST', { action, ...(action === 'answer' ? { answer } : {}) })),
+  async createCheckIn(item: CheckIn): Promise<{ checkIn: CheckIn; riskSnapshot: RiskSnapshot; lightAnalysis?: InputReview }> {
+    const fields = { stress_level: item.stress, mood_level: item.mood, sleep_hours: item.sleepHours, note: item.note, mood_label: item.moodLabel, stress_label: item.stressLabel, sleep_quality: item.sleepQuality, emotions: item.emotions, allow_ai_personalize: item.allowAiPersonalize };
+    const row = /^[0-9a-f]{8}-/i.test(item.id)
+      ? await request<MainCheckIn & { light_analysis?: InputReview }>(`/me/checkins/${item.id}`, json('PATCH', fields))
+      : await request<MainCheckIn & { light_analysis?: InputReview }>('/me/checkins', json('POST', { ...fields, checkin_date: item.date }));
+    return { checkIn: mapCheckIn(row), riskSnapshot: DEFAULT_RISK_SNAPSHOT, lightAnalysis: row.light_analysis };
+  },
+  async getJournals(): Promise<JournalEntry[]> {
+    const rows = await allPages<{ id: string }>('/me/journals'); const result: JournalEntry[] = [];
+    // List responses contain previews; fetch full text before allowing editing.
+    for (let index = 0; index < rows.length; index += 5) result.push(...await Promise.all(rows.slice(index, index + 5).map(row => request<MainJournal>(`/me/journals/${row.id}`).then(mapJournal))));
+    return result;
+  },
+  async createJournal(item: JournalEntry): Promise<{ journal: JournalEntry; riskSnapshot: RiskSnapshot; lightAnalysis?: InputReview }> {
+    const row = await request<MainJournal & { light_analysis?: InputReview }>('/me/journals', json('POST', { ...journalFields(item), experienced_at: new Date(item.createdAt).toISOString() }));
+    return { journal: mapJournal(row), riskSnapshot: DEFAULT_RISK_SNAPSHOT, lightAnalysis: row.light_analysis };
+  },
+  async updateJournal(id: string, item: JournalEntry): Promise<{ journal: JournalEntry; riskSnapshot: RiskSnapshot; lightAnalysis?: InputReview }> {
+    const row = await request<MainJournal & { light_analysis?: InputReview }>(`/me/journals/${id}`, json('PATCH', journalFields(item)));
+    return { journal: mapJournal(row), riskSnapshot: DEFAULT_RISK_SNAPSHOT, lightAnalysis: row.light_analysis };
+  },
+  async deleteJournal(id: string) { await request(`/me/journals/${id}`, { method: 'DELETE' }); return { deleted: true }; },
+  getJournalPrompts: () => request<{ items: { id: string; text: string }[] }>('/me/journal-prompts'),
+  async getContacts(): Promise<TrustedContact[]> { return (await request<{ items: MainContact[] }>('/me/trusted-contacts')).items.map(mapContact); },
+  async createContact(item: TrustedContact): Promise<TrustedContact> {
+    const value = item.contactType === 'email' ? item.phone.trim() : item.phone.replace(/[\s.()\-]/g, '');
+    const row = await request<{ id: string; display_name: string; contact_type: 'email' | 'phone'; verification_status: string }>('/me/trusted-contacts', json('POST', { display_name: item.name, relationship: item.relationship, contact_type: item.contactType || 'phone', contact_value: value }));
+    return mapContact({ ...row, display_name: row.display_name || item.name.trim(), contact_type: row.contact_type || item.contactType || 'phone', relationship: item.relationship.trim(), contact_value: value, alert_sharing_enabled: false });
+  },
+  async updateContact(id: string, patch: Partial<TrustedContact>): Promise<TrustedContact> {
+    const fields: Record<string, unknown> = {};
+    if (patch.name !== undefined) fields.display_name = patch.name;
+    if (patch.relationship !== undefined) fields.relationship = patch.relationship;
+    if (patch.phone !== undefined) fields.contact_value = patch.contactType === 'email' ? patch.phone.trim() : patch.phone.replace(/[\s.()\-]/g, '');
+    if (patch.contactType) fields.contact_type = patch.contactType;
+    if (Object.keys(fields).length) await request(`/me/trusted-contacts/${id}`, json('PATCH', fields));
+    return (await this.getContacts()).find(contact => contact.id === id)!;
+  },
+  async deleteContact(id: string) { await request(`/me/trusted-contacts/${id}`, { method: 'DELETE' }); return { deleted: true }; },
+  acceptContactInvitation: (token: string) => request<void>('/trusted-contact-invitations/accept', json('POST', { token }), false),
+  declineContactInvitation: (token: string) => request<void>('/trusted-contact-invitations/decline', json('POST', { token }), false),
+  requestContactVerification: (id: string) => request<{ verification_request_status: string }>(`/me/trusted-contacts/${id}/verification-request`, json('POST', {})),
+  async setContactSharing(id: string, enabled: boolean) { await this.setConsent(`share_alert_contact:${id}`, enabled); },
+  async getSafetyPlan(): Promise<SafetyPlanData> {
+    const row = await request<{ coping_steps: { order: number; title: string }[]; personal_notes: string; updated_at: string } | null>('/me/safety-plan');
+    return row ? { ...DEFAULT_SAFETY_PLAN, internalCoping: [...row.coping_steps].sort((a, b) => a.order - b.order).map(step => step.title), personalNotes: row.personal_notes, updatedAt: row.updated_at } : { ...DEFAULT_SAFETY_PLAN };
+  },
+  async saveSafetyPlan(plan: SafetyPlanData): Promise<SafetyPlanData> {
+    await request('/me/safety-plan', json('PUT', { enabled: true, coping_steps: plan.internalCoping.map((title, index) => ({ order: index + 1, title })), personal_notes: plan.personalNotes || '' })); return this.getSafetyPlan();
+  },
+  requestHumanSupport: (message: string) => request<{ alert_id: string; status: string; message: string }>('/me/support-requests', json('POST', { message, preferred_support: 'human' })),
+  getAlerts: () => allPages<MainAlert>('/me/alerts'),
+  getNotifications: () => allPages<{ id: string; title: string; safe_message: string; is_read: boolean }>('/me/notifications'),
+  markNotificationRead: (id: string) => request(`/me/notifications/${id}`, json('PATCH', { is_read: true })),
+  getDashboard: (query = '') => request<{ coverage: { observed_days: number; total_days: number }; series: { date: string; observed: boolean; stress_level: number | null; mood_level: number | null; sleep_hours: number | null }[] }>(`/me/dashboard${query}`),
+  getLatestReport: () => request<AIReport | null>('/me/analysis-reports/latest'),
+  createAnalysisReport: (days: number) => request<{ run_id: string; status: AnalysisStatus }>('/me/analysis-runs', json('POST', { analysis_type: 'deep', window_days: days })),
+  getAnalysisRuns: () => request<Page<AnalysisRun>>('/me/analysis-runs?type=deep&limit=1'),
+  getAnalysisRun: (id: string) => request<AnalysisRun>(`/me/analysis-runs/${encodeURIComponent(id)}`),
+  getAnalysisReport: (id: string) => request<AIReport>(`/me/analysis-runs/${encodeURIComponent(id)}/report`),
+  getReportPreview: (query = '') => request<{ observed_days: number; metrics: { avg_mood: number | null; avg_stress: number | null; avg_sleep: number | null } }>(`/me/reports/preview${query}`),
+  getTrends: (metric: string, window = 7) => request<{ change: number | null; data_status: string }>(`/me/trends?metric=${encodeURIComponent(metric)}&window=${window}`),
+  getReviewAlerts: (role: SessionUser['role']) => allPages<MainAlert>(role === 'admin' ? '/admin/alerts?status=pending_review' : '/support/alerts'),
+  getReviewDetail: (id: string) => request<MainAlert>(`/support/alerts/${id}`),
+  reviewAlert: (id: string, decision: 'approve' | 'reject', reason: string) => request(`/support/alerts/${id}/review`, json('POST', { decision, reason })),
+  getSupportUsers: () => allPages<SessionUser>('/admin/users?role=support&status=active'),
+  assignAlert: (id: string, reviewer: string) => request(`/admin/alerts/${id}/assign`, json('POST', { reviewer_user_id: reviewer })),
+  async loadChat(): Promise<ChatMessage[]> {
+    const page = await request<Page<{ id: string }>>('/me/chat/sessions?limit=1');
+    if (!page.items.length) { sessionStorage.removeItem(CHAT_KEY); return []; }
+    sessionStorage.setItem(CHAT_KEY, page.items[0].id); return this.getChatMessages(page.items[0].id);
+  },
+  async getChatMessages(id: string): Promise<ChatMessage[]> {
+    let result: ChatMessage[] = []; let cursor: string | null = null;
+    do {
+      const page: { items: MainChatMessage[]; next_cursor: string | null } = await request(`/me/chat/sessions/${id}/messages?limit=100${cursor ? `&cursor=${cursor}` : ''}`);
+      result = [...page.items.map(mapChatMessage), ...result]; cursor = page.next_cursor;
+    } while (cursor); return result;
+  },
+  listChatSessions: () => allPages<ChatSessionInfo>('/me/chat/sessions'),
+  selectChat(id: string) { sessionStorage.setItem(CHAT_KEY, id); },
+  selectedChat() { return sessionStorage.getItem(CHAT_KEY); },
+  async newChat(title = '') { const session = await request<ChatSessionInfo>('/me/chat/sessions', json('POST', { title })); sessionStorage.setItem(CHAT_KEY, session.id); return session; },
+  updateChat: (id: string, patch: { title?: string; followup_enabled?: boolean }) => request<ChatSessionInfo>(`/me/chat/sessions/${id}`, json('PATCH', patch)),
+  async deleteChat(id: string) { await request(`/me/chat/sessions/${id}`, { method: 'DELETE' }); if (sessionStorage.getItem(CHAT_KEY) === id) sessionStorage.removeItem(CHAT_KEY); },
+  chatRequestStatus: (sessionId: string, clientId: string) => request<ChatRequestState>(`/me/chat/sessions/${sessionId}/requests/${encodeURIComponent(clientId)}`),
+  recoverChatRequest: (sessionId: string, clientId: string) => request<ChatRequestState>(`/me/chat/sessions/${sessionId}/requests/${encodeURIComponent(clientId)}`, json('POST', {})),
+  chatFeedback: (id: string, feedback: ChatFeedback) => request<{ feedback: ChatFeedback }>(`/me/chat/messages/${id}/feedback`, json('PATCH', feedback)),
+  confirmChatCheckin: (id: string, confirm: boolean, proposal?: ChatCheckinProposal) => request<{ proposal_status: 'confirmed' | 'rejected'; checkin_id?: string }>(`/me/chat/messages/${id}/confirm-checkin`, json('POST', { confirm, ...(confirm ? proposal : {}) })),
+  async sendChat(message: string, clientMessageId: string, sessionId?: string, followup = true) {
+    if (!sessionId && !sessionStorage.getItem(CHAT_KEY)) await this.newChat();
+    return request<ChatTurn>(`/me/chat/sessions/${sessionId || sessionStorage.getItem(CHAT_KEY)}/messages`, json('POST', { message, client_message_id: clientMessageId, allow_followup_question: followup }), true, 150000);
+  },
+  async getCommunityLetters(): Promise<CommunityLetterDTO[]> {
+    const [feed, mine] = await Promise.all([allPages<CommunityPost>('/community/posts'), allPages<CommunityPost>('/community/posts?mine=true')]);
+    return [...new Map([...feed, ...mine].map(post => [post.id, post])).values()]
+      .sort((a, b) => b.created_at.localeCompare(a.created_at)).map(mapCommunityLetter);
+  },
+  async getStatsOverview(_items: CheckIn[] = []): Promise<StatsOverviewDTO> { return unavailable('Tổng hợp thống kê theo hợp đồng v2'); },
+  async getScreeningScale(_scale: ScreeningScaleType): Promise<ScreeningScaleDTO> { return unavailable('Sàng lọc PHQ/GAD'); },
+  async submitScreening(_scale: ScreeningScaleType, _answers: Record<string, number>): Promise<ScreeningSubmitResult> { return unavailable('Sàng lọc PHQ/GAD'); },
+  async moderateContent(_payload: unknown): Promise<ModerationResponse> { return unavailable('Kiểm duyệt cộng đồng'); },
+  async triggerWarmSos(_payload: unknown): Promise<WarmSosResult> { return unavailable('Gửi SOS trực tiếp'); },
+  async getEscalationEpisodes(): Promise<EscalationEpisodeDTO[]> { return unavailable('Ca can thiệp theo hợp đồng v2'); },
+  async updateEpisodeStatus(_id: string, _payload: unknown): Promise<EscalationEpisodeDTO> { return unavailable('Cập nhật ca can thiệp v2'); },
+  async triggerBreakGlass(_id: string, _payload: unknown): Promise<EscalationEpisodeDTO> { return unavailable('Break-glass'); },
+  async verifyAuditChain(): Promise<AuditVerifyResult> { return unavailable('Kiểm chứng chuỗi audit'); },
+};
+export interface StreamMochiChatParams { message: string; history?: { sender: string; text: string }[]; latestCheckIn?: { mood: number; stress: number; sleepHours: number; allowAiPersonalize: boolean } }
+export interface StreamMochiChatCallbacks { onMeta?: (meta: ChatStreamMetaEvent) => void; onChunk?: (text: string) => void; onSafetyRewrite?: (text: string) => void; onDone?: (text: string, verified: boolean) => void }
+// Compatibility for old callback consumers: main returns JSON, not SSE.
+export async function streamMochiChat(params: StreamMochiChatParams, callbacks: StreamMochiChatCallbacks) {
+  const result = await apiClient.sendChat(params.message, crypto.randomUUID()); callbacks.onChunk?.(result.assistant_message.content); callbacks.onDone?.(result.assistant_message.content, false);
 }

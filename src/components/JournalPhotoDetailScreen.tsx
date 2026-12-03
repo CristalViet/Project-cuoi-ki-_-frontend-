@@ -268,10 +268,10 @@ export const JournalPhotoDetailScreen: React.FC<JournalPhotoDetailScreenProps> =
           <button
             onClick={() => setShowOptions(false)}
             aria-label="Đóng tùy chọn ảnh"
-            className="fixed inset-0 z-50 bg-black/35"
+            className="ui-overlay fixed inset-0 z-50 bg-black/35"
             type="button"
           />
-          <section className="fixed bottom-0 left-1/2 z-[51] w-full max-w-[420px] -translate-x-1/2 rounded-t-[26px] bg-[var(--color-surface)] p-4 text-[var(--color-text-primary)] shadow-2xl md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-md md:rounded-[26px] md:p-6">
+          <section className="ui-popover fixed bottom-0 left-1/2 z-[51] w-full max-w-[420px] -translate-x-1/2 rounded-t-[26px] bg-[var(--color-surface)] p-4 text-[var(--color-text-primary)] shadow-2xl md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:max-w-md md:rounded-[26px] md:p-6">
             <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-[var(--color-border)] md:hidden" />
             <h2 className="text-[14px] font-bold text-[var(--color-primary)]">Thông tin ảnh</h2>
             <div className="mt-3 flex items-start gap-3 rounded-2xl bg-[var(--color-chart-background)] p-3">

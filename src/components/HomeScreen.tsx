@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import { LoadingButton } from './LoadingButton';
+import { useAsyncAction } from '../hooks/useAsyncAction';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CheckIn, JournalEntry, MainTab, RiskSnapshot } from '../types';
 import {
   WELLNESS_EXERCISES,
@@ -9,16 +11,19 @@ import {
   MindCareBrandLogo,
   MochiHappyCompanion,
   MochiRestingCompanion,
-  WarmGiftEnvelopeVector,
 } from './MochiIllustrations';
+import { apiClient, errorMessage } from '../services/apiClient';
 import { getJournalStats, localDateKey } from '../utils/journalStats';
 import { WeeklyRecapOverlay } from './WeeklyRecapOverlay';
 
 interface HomeScreenProps {
+  dailyFlowLoading?: 'checkin' | 'journal' | null;
   checkIn?: CheckIn;
+  displayName?: string;
   checkIns: CheckIn[];
   journals: JournalEntry[];
   completedExerciseIds: WellnessExerciseId[];
+  favoriteJournalIds?: string[];
   startedExerciseIds: WellnessExerciseId[];
   riskSnapshot?: RiskSnapshot;
   onOpenCheckIn: () => void;
@@ -41,6 +46,7 @@ const ACCENTS: Record<WellnessExercise['accent'], string> = {
 };
 
 const SLEEP_QUALITY_LABELS: Record<CheckIn['sleepQuality'], string> = {
+  '': 'Chưa ghi nhận',
   restless: 'Ngủ chưa sâu',
   good: 'Ngủ khá ổn',
   refreshed: 'Thức dậy tỉnh táo',
@@ -65,11 +71,14 @@ function resolveDateKey(dateStr?: string, createdAt?: number): string {
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   checkIn,
+  displayName = 'bạn',
   checkIns,
   journals,
   completedExerciseIds,
+  favoriteJournalIds,
   startedExerciseIds,
   riskSnapshot,
+  dailyFlowLoading,
   onOpenCheckIn,
   onOpenSettings,
   onOpenStreak,
@@ -85,6 +94,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [showNotifications, setShowNotifications] = useState(false);
   const [readNotificationIds, setReadNotificationIds] = useState<string[]>([]);
   const [showRecap, setShowRecap] = useState(false);
+  const [serverNotifications, setServerNotifications] = useState<Awaited<ReturnType<typeof apiClient.getNotifications>>>([]);
+  const [notificationError, setNotificationError] = useState('');
+  useEffect(() => {
+    let active = true;
+    apiClient.getNotifications().then(rows => {
+      if (!active) return;
+      setServerNotifications(rows); setNotificationError('');
+      setReadNotificationIds(previous => [...previous.filter(id => !id.startsWith('server-')), ...rows.filter(row => row.is_read).map(row => `server-${row.id}`)]);
+    }).catch(error => { if (active) setNotificationError(errorMessage(error)); });
+    return () => { active = false; };
+  }, [showNotifications]);
+
 
   const now = new Date();
   const todayKey = localDateKey(now);
@@ -234,17 +255,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       });
     }
 
-    items.push({
-      id: 'mailbox-community',
-      icon: 'mail',
-      tone: 'mint',
-      title: 'Hòm thư tâm sự ẩn danh',
-      subtitle: 'Ghé đọc hoặc gửi trao một lời đồng cảm ấm áp trong ngày.',
-      action: () => onOpenSharing('feed'),
-    });
+    items.push(...serverNotifications.map(row => ({
+      id: `server-${row.id}`, icon: 'notifications', tone: 'mint' as const,
+      title: row.title, subtitle: row.safe_message,
+      action: () => onOpenCrisisDrawer?.(),
+    })));
 
     return items;
   }, [
+    serverNotifications,
     riskSnapshot,
     isElevatedRisk,
     hasCheckedInToday,
@@ -255,6 +274,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     onNavigateTab,
     onOpenCrisisDrawer,
     onOpenContacts,
+    dailyFlowLoading,
     onOpenCheckIn,
     onOpenJournal,
     onOpenSharing,
@@ -264,26 +284,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     (item) => !readNotificationIds.includes(item.id)
   ).length;
 
-  const markNotificationRead = (id: string) => {
-    setReadNotificationIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  const notificationAction = useAsyncAction();
+  const markNotificationRead = async (id: string) => {
+    try {
+      if (id.startsWith('server-')) await apiClient.markNotificationRead(id.slice(7));
+      setReadNotificationIds(previous => previous.includes(id) ? previous : [...previous, id]);
+    } catch (error) { setNotificationError(errorMessage(error)); }
   };
-
   const markAllNotificationsRead = () => {
-    setReadNotificationIds(notifications.map((n) => n.id));
+    void notificationAction.run('all', async () => {
+      await Promise.all(notifications.filter(item => !readNotificationIds.includes(item.id)).map(item => markNotificationRead(item.id)));
+    });
   };
 
   const visibleExercises = showAllExercises
     ? WELLNESS_EXERCISES
     : WELLNESS_EXERCISES.slice(0, 2);
 
-  const checkInChips =
+  const checkInSummary =
     hasCheckedInToday && todayCheckIn
-      ? [
-          todayCheckIn.moodLabel,
-          ...todayCheckIn.emotions.slice(0, 2),
-          SLEEP_QUALITY_LABELS[todayCheckIn.sleepQuality],
-        ].filter((label, index, items) => label && items.indexOf(label) === index)
-      : [];
+      ? {
+          mood: todayCheckIn.missingFields?.includes('mood') ? 'Chưa ghi nhận tâm trạng' : todayCheckIn.moodLabel,
+          stress: todayCheckIn.missingFields?.includes('stress') ? 'Chưa ghi nhận stress' : todayCheckIn.stressLabel,
+          sleep: todayCheckIn.missingFields?.includes('sleepHours') ? 'Chưa ghi nhận giấc ngủ' : `Ngủ ${todayCheckIn.sleepHours.toLocaleString('vi-VN')} giờ`,
+        }
+      : null;
 
   return (
     <div className="flex-1 bg-[var(--color-background)] pb-28 md:pb-12 text-[var(--color-text-primary)]">
@@ -358,7 +383,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
             <button
               onClick={onOpenSettings}
-              aria-label="Mở hồ sơ của Minh"
+              aria-label="Mở hồ sơ"
               className="flex h-11 w-11 items-center justify-center rounded-full border border-[#C8DAC4] bg-[var(--color-highlight)] text-[12px] font-bold text-[var(--color-primary)] active:scale-95"
               type="button"
             >
@@ -372,7 +397,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <section className="md:flex md:items-end md:justify-between md:gap-4">
           <div>
             <h1 className="text-[22px] md:text-[28px] font-bold leading-7 md:leading-9 text-[var(--color-primary)]">
-              {greeting}, Minh
+              {greeting}, {displayName}
             </h1>
             <p className="mt-1 text-[12.5px] leading-5 text-[var(--color-text-secondary)] md:hidden">
               {formattedDate.charAt(0).toUpperCase() + formattedDate.slice(1)}
@@ -382,64 +407,80 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </p>
           </div>
           <div className="hidden md:flex items-center gap-2.5 shrink-0">
-            <button
+            <LoadingButton disabled={Boolean(dailyFlowLoading)} loading={dailyFlowLoading === 'journal'}
               onClick={onOpenJournal}
               type="button"
               className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2 text-[13px] font-bold text-[var(--color-primary)] shadow-2xs transition hover:bg-[var(--color-surface-mint)] active:scale-95"
             >
               <span className="material-symbols-outlined text-[18px]">edit_note</span>
               Viết nhật ký
-            </button>
+            </LoadingButton>
           </div>
         </section>
 
         <div className="space-y-5 lg:grid lg:grid-cols-12 lg:gap-6 lg:space-y-0 lg:items-start">
           <div className="space-y-5 lg:col-span-7">
             {/* HERO CHECK-IN CARD (Sharp Vector Mochi Companion) */}
-            <section className="relative overflow-hidden rounded-[26px] border border-[var(--color-highlight)] bg-[var(--color-surface-mint)] p-4 md:p-6 shadow-[0_4px_16px_rgba(31,92,67,0.04)]">
+            <section aria-labelledby="today-checkin-title" className="relative overflow-hidden rounded-[26px] border border-[var(--color-highlight)] bg-[var(--color-surface-mint)] p-4 md:p-6 shadow-[0_4px_16px_rgba(31,92,67,0.04)]">
               <div className="pointer-events-none absolute -right-8 -top-10 h-36 w-36 rounded-full bg-[var(--color-highlight)]/85" />
               <span className="material-symbols-outlined absolute left-4 md:left-6 top-3 md:top-4 text-[18px] text-[var(--color-secondary)]">
                 eco
               </span>
-              <div className="relative grid grid-cols-[1fr_104px] md:grid-cols-[1fr_136px] items-center gap-3 md:gap-5">
-                <div className="pt-5">
-                  <h2 className="text-[17px] md:text-[20px] font-bold text-[var(--color-primary)]">
+              <div className="relative grid grid-cols-[minmax(0,1fr)_64px] min-[375px]:grid-cols-[minmax(0,1fr)_104px] md:grid-cols-[minmax(0,1fr)_136px] items-center gap-x-3 gap-y-3.5 md:gap-x-5 md:gap-y-4">
+                <div className="min-w-0 pt-5">
+                  <h2 id="today-checkin-title" className="text-[17px] md:text-[20px] font-bold text-[var(--color-primary)]">
                     {hasCheckedInToday ? 'Check-in hôm nay' : 'Hôm nay bạn thế nào?'}
                   </h2>
-                  {hasCheckedInToday ? (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {checkInChips.map((label) => (
-                        <span
-                          key={label}
-                          className="rounded-full border border-[var(--color-secondary)]/25 bg-white/80 px-2.5 py-1 text-[10px] md:text-[11px] font-semibold text-[var(--color-primary)]"
-                        >
-                          {label}
-                        </span>
-                      ))}
+                  {checkInSummary ? (
+                    <div className="mt-2.5 space-y-1.5">
+                      <dl className="flex items-baseline gap-2">
+                        <dt className="shrink-0 text-[11px] md:text-[12px] font-normal leading-5 text-[var(--color-text-secondary)]">Tâm trạng</dt>
+                        <dd className="min-w-0 text-[14px] md:text-[15px] font-medium leading-5 text-[var(--color-primary)]">{checkInSummary.mood}</dd>
+                      </dl>
+                      <dl className="flex flex-wrap gap-x-3 gap-y-1 text-[12px] md:text-[12.5px] font-normal leading-5 text-[var(--color-text-secondary)]">
+                        <div className="inline-flex min-w-0 items-start gap-1">
+                          <dt className="shrink-0">
+                            <span className="sr-only">Stress</span>
+                            <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className="mt-[3px] h-3.5 w-3.5">
+                              <path d="M2 7c2.5-4 5.5 4 8 0s5.5 4 8 0M2 13c2.5-4 5.5 4 8 0s5.5 4 8 0" />
+                            </svg>
+                          </dt>
+                          <dd>{checkInSummary.stress}</dd>
+                        </div>
+                        <div className="inline-flex min-w-0 items-start gap-1">
+                          <dt className="shrink-0">
+                            <span className="sr-only">Giấc ngủ</span>
+                            <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="mt-[3px] h-3.5 w-3.5">
+                              <path d="M16.8 11.8A7 7 0 0 1 8.2 3.2a7 7 0 1 0 8.6 8.6Z" />
+                            </svg>
+                          </dt>
+                          <dd>{checkInSummary.sleep}</dd>
+                        </div>
+                      </dl>
                     </div>
                   ) : (
                     <p className="mt-1 text-[12px] md:text-[13.5px] leading-5 text-[var(--color-text-secondary)]">
                       Dành một phút để lắng nghe cảm xúc và giấc ngủ của bạn cùng Mochi nhé.
                     </p>
                   )}
-                  <button
-                    onClick={onOpenCheckIn}
-                    className={`mt-3.5 md:mt-4 inline-flex min-h-11 items-center gap-2 rounded-full px-4 md:px-5 text-[12.5px] md:text-[13.5px] font-bold transition active:scale-95 ${
-                      hasCheckedInToday
-                        ? 'border border-[var(--color-secondary)] bg-white/80 text-[var(--color-primary)] hover:bg-white'
-                        : 'bg-[var(--color-primary)] text-white shadow-[0_4px_12px_rgba(40,92,61,0.18)] hover:brightness-105'
-                    }`}
-                    type="button"
-                  >
-                    <span className="material-symbols-outlined text-[17px]">
-                      {hasCheckedInToday ? 'edit' : 'favorite'}
-                    </span>
-                    {hasCheckedInToday ? 'Cập nhật check-in' : 'Check-in ngay'}
-                  </button>
                 </div>
+                <LoadingButton disabled={Boolean(dailyFlowLoading)} loading={dailyFlowLoading === 'checkin'}
+                  onClick={onOpenCheckIn}
+                  className={`col-span-2 justify-self-start min-[375px]:col-span-1 min-[375px]:col-start-1 min-[375px]:row-start-2 inline-flex min-h-11 items-center gap-2 rounded-full px-4 md:px-5 text-[12.5px] md:text-[13.5px] font-bold transition active:scale-95 ${
+                    hasCheckedInToday
+                      ? 'border border-[var(--color-secondary)] bg-white/80 text-[var(--color-primary)] hover:bg-white'
+                      : 'bg-[var(--color-primary)] text-white shadow-[0_4px_12px_rgba(40,92,61,0.18)] hover:brightness-105'
+                  }`}
+                  type="button"
+                >
+                  <span className="material-symbols-outlined text-[17px]">
+                    {hasCheckedInToday ? 'edit' : 'favorite'}
+                  </span>
+                  {hasCheckedInToday ? 'Cập nhật check-in' : 'Check-in ngay'}
+                </LoadingButton>
 
-                <div className="relative flex items-center justify-center pt-2">
-                  <MochiHappyCompanion className="w-24 h-24 md:w-32 md:h-32" />
+                <div className="relative col-start-2 row-start-1 min-[375px]:row-span-2 flex items-center justify-center pt-2">
+                  <MochiHappyCompanion className="w-16 h-16 min-[375px]:w-24 min-[375px]:h-24 md:w-32 md:h-32" />
                 </div>
               </div>
             </section>
@@ -624,14 +665,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <span className="text-[11px] font-semibold text-[var(--color-text-secondary)] tabular-nums">
                   {weeklyWritingCount}/7 ngày trong tuần
                 </span>
-                <button
+                <LoadingButton disabled={Boolean(dailyFlowLoading)} loading={dailyFlowLoading === 'journal'}
                   onClick={onOpenJournal}
                   className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[var(--color-primary)] px-4 text-[11.5px] font-bold text-white transition hover:brightness-105 active:scale-95"
                   type="button"
                 >
                   <span className="material-symbols-outlined text-[15px]">edit_note</span>
                   Viết vài dòng
-                </button>
+                </LoadingButton>
               </div>
             </section>
           </div>
@@ -718,70 +759,47 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </button>
             </section>
 
-            {/* ELEGANT STORY WEEKLY RECAP INVITATION CARD (No debug/prototype links) */}
+            {/* Keep the recap invitation focused on its title, description, and one action. */}
             <section
-              className="relative overflow-hidden rounded-[28px] border border-[var(--color-primary)]/25 p-5 shadow-[0_8px_24px_-6px_rgba(31,92,67,0.12)] transition-all"
+              aria-labelledby="weekly-recap-title"
+              className="relative overflow-hidden rounded-[28px] border-[1.5px] border-[var(--color-highlight)] px-[22px] py-5 shadow-[0_8px_24px_-6px_rgba(31,92,67,0.10)]"
               style={{
                 background:
-                  'linear-gradient(135deg, #FFF8EF 0%, #E7F1DF 55%, #DDEBCF 100%)',
+                  'linear-gradient(135deg, var(--color-surface-warm) 0%, var(--color-surface-mint) 100%)',
               }}
             >
-              <div className="pointer-events-none absolute -right-6 -top-6 h-28 w-28 rounded-full bg-white/55 blur-xs" />
-
-              <div className="relative flex items-start justify-between gap-3">
-                <div>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-white/85 px-2.5 py-0.5 text-[10.5px] font-bold text-[var(--color-primary)] border border-[var(--color-border)]">
-                    <span className="material-symbols-outlined text-[13px] text-[var(--color-secondary)]">
-                      auto_awesome
-                    </span>
-                    Story Tổng kết tuần
-                  </span>
-                  <h2 className="mt-2 text-[18px] font-bold text-[var(--color-primary)]">
-                    Nhìn lại tuần qua
-                  </h2>
-                </div>
-                <WarmGiftEnvelopeVector className="w-14 h-14 shrink-0" />
+              <div aria-hidden="true" className="pointer-events-none absolute right-0 top-0 flex h-20 w-24 items-center justify-center rounded-bl-[64px] bg-[var(--color-surface)]/65 pb-2 pl-3">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="h-8 w-8 text-[var(--color-primary)]"
+                >
+                  <path d="M12 5.5C9.4 3.8 6.1 3.5 3 4.5v14c3.1-1 6.4-.7 9 1 2.6-1.7 5.9-2 9-1v-14c-3.1-1-6.4-.7-9 1Z" />
+                  <path d="M12 5.5v14M6 8c1.1-.1 2.1.1 3 .5M6 11.5c1.1-.1 2.1.1 3 .5M15 8.5c.9-.4 1.9-.6 3-.5M15 12c.9-.4 1.9-.6 3-.5" />
+                </svg>
               </div>
 
-              <p className="relative mt-1.5 text-[13px] leading-relaxed text-[var(--color-primary-text)]/90">
+              <h2 id="weekly-recap-title" className="relative mb-1.5 pr-14 text-[17px] font-bold tracking-[-0.01em] text-[var(--color-primary)]">
+                Nhìn lại tuần qua
+              </h2>
+              <p className="relative mb-3.5 max-w-[82%] text-[14px] leading-[1.45] text-[var(--color-text-secondary)]">
                 {recent7Summary.activeDays > 0
-                  ? `7 ngày qua bạn đã có ${recent7Summary.checkInDays}/7 ngày check-in và ${recent7Summary.journalCount} trang nhật ký. Cùng mở lại từng khoảnh khắc đáng nhớ nhé.`
-                  : 'Mở bức thư tổng kết nhẹ nhàng để xem bức tranh cảm xúc, giấc ngủ và những bước chăm sóc nhỏ trong tuần.'}
+                  ? 'Tuần của bạn đã sẵn sàng. Có vài điều đáng nhớ đang chờ bạn.'
+                  : 'Mỗi lần bạn quay lại đều giúp hành trình rõ hơn. Bắt đầu bằng một lần check-in nhé.'}
               </p>
 
-              <div className="relative mt-3 flex flex-wrap gap-1.5">
-                <span className="rounded-full bg-white/75 px-2.5 py-1 text-[10.5px] font-semibold text-[var(--color-primary)] tabular-nums">
-                  {recent7Summary.checkInDays}/7 ngày check-in
-                </span>
-                <span className="rounded-full bg-white/75 px-2.5 py-1 text-[10.5px] font-semibold text-[var(--color-primary)] tabular-nums">
-                  {recent7Summary.journalCount} bài nhật ký
-                </span>
-                {completedExerciseIds.length > 0 && (
-                  <span className="rounded-full bg-white/75 px-2.5 py-1 text-[10.5px] font-semibold text-[#A7683F] tabular-nums">
-                    {completedExerciseIds.length} bài tự chăm sóc
-                  </span>
-                )}
-              </div>
-
-              <div className="relative mt-4 flex items-center justify-between gap-2">
-                <button
-                  onClick={() => setShowRecap(true)}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-full bg-[var(--color-primary)] px-5 py-2 text-[13px] font-bold text-white shadow-[0_4px_14px_rgba(31,92,67,0.22)] transition hover:brightness-105 active:scale-95"
-                  type="button"
-                >
-                  <span className="material-symbols-outlined text-[18px]">auto_stories</span>
-                  <span>Mở Story tổng kết tuần</span>
-                </button>
-
-                <button
-                  onClick={() => onNavigateTab('stats')}
-                  type="button"
-                  className="inline-flex items-center gap-0.5 rounded-full bg-white/80 px-3.5 py-2 text-[12px] font-bold text-[var(--color-primary)] border border-[var(--color-border)] transition hover:bg-white"
-                >
-                  <span>Thống kê</span>
-                  <span className="material-symbols-outlined text-[15px]">chevron_right</span>
-                </button>
-              </div>
+              <button
+                onClick={() => setShowRecap(true)}
+                className="relative inline-flex min-h-11 items-center gap-2 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-[18px] py-[9px] text-[14px] font-bold text-[var(--color-primary)] shadow-[0_2px_8px_rgba(31,92,67,0.06)] transition hover:bg-white motion-safe:hover:-translate-y-0.5 hover:shadow-[0_4px_12px_rgba(31,92,67,0.12)] motion-safe:active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--color-primary)]"
+                type="button"
+              >
+                <span>Xem hành trình</span>
+                <span aria-hidden="true">→</span>
+              </button>
             </section>
           </div>
         </div>
@@ -793,10 +811,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <button
             onClick={() => setShowNotifications(false)}
             aria-label="Đóng thông báo"
-            className="fixed inset-0 z-50 bg-[var(--color-text-primary)]/20 backdrop-blur-[1px]"
+            className="ui-overlay fixed inset-0 z-50 bg-[var(--color-text-primary)]/20 backdrop-blur-[1px]"
             type="button"
           />
-          <section className="fixed left-1/2 top-20 z-[51] w-[calc(100%-32px)] max-w-[396px] -translate-x-1/2 rounded-[24px] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl">
+          <section className="ui-popover fixed left-1/2 top-20 z-[51] w-[calc(100%-32px)] max-w-[396px] -translate-x-1/2 rounded-[24px] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-xl">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-[15px] font-bold text-[var(--color-primary)]">
@@ -810,13 +828,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
               <div className="flex items-center gap-1">
                 {unreadNotificationCount > 0 && (
-                  <button
+                  <LoadingButton loading={notificationAction.busy}
                     onClick={markAllNotificationsRead}
                     type="button"
                     className="rounded-full px-2.5 py-1 text-[10.5px] font-bold text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)]"
                   >
                     Đã xem hết
-                  </button>
+                  </LoadingButton>
                 )}
                 <button
                   onClick={() => setShowNotifications(false)}
@@ -830,6 +848,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
 
             <div className="mt-3 space-y-2 max-h-[60vh] overflow-y-auto">
+              {notificationError && <p role="alert" className="p-3 text-sm text-red-700">{notificationError}</p>}
               {notifications.map((item) => {
                 const isUnread = !readNotificationIds.includes(item.id);
                 return (
@@ -890,7 +909,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         isShort={checkIns.length === 0 && journals.length === 0}
         checkIns={checkIns}
         journals={journals}
-        completedExerciseCount={completedExerciseIds.length}
+        completedExerciseIds={completedExerciseIds}
+        favoriteJournalIds={favoriteJournalIds}
         onClose={() => setShowRecap(false)}
         onNavigateStats={() => {
           setShowRecap(false);

@@ -1,5 +1,51 @@
 @import "tailwindcss";
 
+@layer base {
+  button, a, input, select, textarea {
+    transition-property: background-color, border-color, color, box-shadow, opacity;
+    transition-duration: 160ms;
+    transition-timing-function: ease-out;
+  }
+  button:disabled { cursor: not-allowed; }
+}
+
+@layer components {
+  .ui-loading-button {
+    transition-property: background-color, border-color, color, box-shadow, opacity, filter, scale;
+    transition-duration: 160ms;
+  }
+  .ui-loading-button:enabled:hover { filter: brightness(0.97); }
+  .ui-loading-button:enabled:active { scale: 0.98; }
+}
+
+.ui-loading-button:where(:not(.absolute):not(.fixed):not(.sticky)) { position: relative; }
+.ui-loading-button[aria-busy="true"] { cursor: wait; }
+
+@keyframes uiSpin { to { transform: rotate(360deg); } }
+@keyframes uiPanelEnter {
+  from { opacity: 0; scale: 0.97; }
+  to { opacity: 1; scale: 1; }
+}
+@keyframes uiDrawerEnter {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.ui-spinner { animation: uiSpin 800ms linear infinite; }
+.ui-overlay { animation: fadeIn 180ms ease-out backwards; }
+.ui-dialog, .ui-popover { animation: uiPanelEnter 200ms cubic-bezier(0.22, 0.72, 0.2, 1) backwards; }
+.ui-popover { transform-origin: bottom center; }
+.ui-drawer { animation: uiDrawerEnter 240ms cubic-bezier(0.22, 0.72, 0.2, 1) backwards; }
+.ui-toast { animation: uiDrawerEnter 220ms ease-out backwards; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 :root {
   --color-primary: #1F5C43;
   --color-primary-text: #285C3D;

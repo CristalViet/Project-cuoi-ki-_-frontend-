@@ -4,10 +4,12 @@ import { MindCareBrandLogo } from './MochiIllustrations';
 
 interface DesktopSidebarProps {
   activeTab: MainTab;
+  displayName?: string;
   subScreen: SubScreen;
   currentStreak: number;
   collapsed: boolean;
   currentRiskTier?: RiskTier;
+  riskAvailable?: boolean;
   healthStatus?: HealthStatusDTO;
   onToggleCollapse: () => void;
   onSelectTab: (tab: MainTab) => void;
@@ -17,35 +19,47 @@ interface DesktopSidebarProps {
   onOpenCounselorTriage?: () => void;
 }
 
-const SIDEBAR_TIER_STYLE: Record<RiskTier, { badgeCls: string; dotCls: string }> = {
+const SIDEBAR_TIER_STYLE: Record<RiskTier, { badgeCls: string; dotCls: string; label: string; shortLabel: string }> = {
   L0: {
     badgeCls: 'bg-[#E7F1DF] text-[#1F5C43] border-[#C8DEC1]',
     dotCls: 'bg-[#10B981]',
+    label: 'An toàn',
+    shortLabel: 'Ổn định',
   },
   L1: {
     badgeCls: 'bg-[#E7F1DF] text-[#1F5C43] border-[#C8DEC1]',
     dotCls: 'bg-[#10B981]',
+    label: 'Đồng hành',
+    shortLabel: 'Đồng hành',
   },
   L2: {
     badgeCls: 'bg-[#FFF8EF] text-[#A7683F] border-[#EBD4B9]',
     dotCls: 'bg-[#E78A45]',
+    label: 'Lưu tâm nhẹ',
+    shortLabel: 'Lưu tâm',
   },
   L3: {
     badgeCls: 'bg-[#FFF0E1] text-[#9E472A] border-[#ECC5A8]',
     dotCls: 'bg-[#E26D4D]',
+    label: 'Hỗ trợ ưu tiên',
+    shortLabel: 'Ưu tiên',
   },
   L4: {
     badgeCls: 'bg-[#FFE7DC] text-[#9E3B1E] border-[#EAB59E]',
     dotCls: 'bg-[#D94E28]',
+    label: 'Phao An Toàn',
+    shortLabel: 'An toàn',
   },
 };
 
 export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   activeTab,
+  displayName = 'Tài khoản của bạn',
   subScreen,
   currentStreak,
   collapsed,
   currentRiskTier = 'L0',
+  riskAvailable = true,
   healthStatus,
   onToggleCollapse,
   onSelectTab,
@@ -282,17 +296,15 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                 />
                 <span className="truncate text-[11.5px] font-semibold text-[var(--color-text-primary)]">
                   {healthStatus?.online
-                    ? healthStatus.geminiConfigured
-                      ? 'Gemini Ready'
-                      : 'Safety Online'
-                    : 'PWA Safe-Mode'}
+                    ? 'Máy chủ đã kết nối'
+                    : 'Chưa kết nối'}
                 </span>
               </div>
               <span
                 className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-bold shrink-0 ${SIDEBAR_TIER_STYLE[currentRiskTier].badgeCls}`}
               >
                 <span className={`h-1.5 w-1.5 rounded-full ${SIDEBAR_TIER_STYLE[currentRiskTier].dotCls}`} />
-                {currentRiskTier}
+                {riskAvailable ? SIDEBAR_TIER_STYLE[currentRiskTier].label : 'Chưa đánh giá'}
               </span>
             </div>
 
@@ -306,7 +318,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                   health_and_safety
                 </span>
                 <span className="truncate text-[12.5px] font-bold">
-                  Phao An Toàn (WHO PFA)
+                  Kế hoạch an toàn & Hỗ trợ
                 </span>
               </button>
             )}
@@ -321,7 +333,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                   clinical_notes
                 </span>
                 <span className="truncate text-[12.5px] font-semibold">
-                  Cổng Chuyên Gia (HITL)
+                  Kết nối Chuyên gia
                 </span>
               </button>
             )}
@@ -329,7 +341,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
         ) : (
           <div className="space-y-1.5 pt-0.5 flex flex-col items-center">
             <div
-              title={`${healthStatus?.online ? 'AI Safety Online' : 'PWA Safe-Mode'} · Tầng ${currentRiskTier}`}
+              title={`${healthStatus?.online ? 'Máy chủ đã kết nối' : 'Chưa kết nối'} · ${riskAvailable ? SIDEBAR_TIER_STYLE[currentRiskTier].label : 'Chưa đánh giá'}`}
               className={`flex h-7 px-2 items-center justify-center gap-1 rounded-full border text-[10px] font-bold ${SIDEBAR_TIER_STYLE[currentRiskTier].badgeCls}`}
             >
               <span
@@ -337,15 +349,15 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                   healthStatus?.online ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
                 }`}
               />
-              <span>{currentRiskTier}</span>
+              <span>{riskAvailable ? SIDEBAR_TIER_STYLE[currentRiskTier].shortLabel : 'Mới'}</span>
             </div>
 
             {onOpenCrisisDrawer && (
               <button
                 onClick={onOpenCrisisDrawer}
                 type="button"
-                title="Phao An Toàn (WHO PFA)"
-                aria-label="Phao An Toàn (WHO PFA)"
+                title="Kế hoạch an toàn & Hỗ trợ"
+                aria-label="Kế hoạch an toàn & Hỗ trợ"
                 className="flex h-11 w-full items-center justify-center rounded-2xl border border-[#F2D5B8] bg-[#FFF0E1] text-[#E78A45] transition hover:bg-[#FFE6CE] cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[20px]">health_and_safety</span>
@@ -356,8 +368,8 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
               <button
                 onClick={onOpenCounselorTriage}
                 type="button"
-                title="Cổng Chuyên Gia (HITL)"
-                aria-label="Cổng Chuyên Gia (HITL)"
+                title="Kết nối Chuyên gia"
+                aria-label="Kết nối Chuyên gia"
                 className="flex h-11 w-full items-center justify-center rounded-2xl border border-[var(--color-border)] bg-white/85 text-[var(--color-primary)] transition hover:bg-[var(--color-surface-mint)]/65 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[20px]">clinical_notes</span>
@@ -419,14 +431,14 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             className="flex w-full items-center gap-2.5 rounded-2xl px-2 py-1.5 text-left transition hover:bg-[var(--color-chart-background)]"
           >
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#C8DAC4] bg-[var(--color-highlight)] text-[12px] font-bold text-[var(--color-primary)]">
-              M
+              {(displayName.trim()[0] || 'M').toUpperCase()}
             </div>
             <div className="min-w-0 flex-1">
               <p className="truncate text-[12.5px] font-bold text-[var(--color-text-primary)]">
-                Minh Nguyễn
+                {displayName}
               </p>
               <p className="truncate text-[10.5px] text-[var(--color-text-secondary)]">
-                Sinh viên năm 3
+                Thành viên MindCare
               </p>
             </div>
           </button>

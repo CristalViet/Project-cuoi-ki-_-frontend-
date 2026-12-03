@@ -1,3 +1,4 @@
+import { LoadingButton } from './LoadingButton';
 import React, { useEffect, useState } from 'react';
 import {
   AdaptiveScreeningPrompt,
@@ -25,6 +26,9 @@ export const AdaptiveScreeningCard: React.FC<AdaptiveScreeningCardProps> = ({
   onOpenBreathing,
   onDismiss,
 }) => {
+  const [loadError, setLoadError] = useState('');
+  const [submitError, setSubmitError] = useState('');
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [activeScaleType, setActiveScaleType] = useState<ScreeningScaleType>(
     prompt?.recommendedScale || initialScale
   );
@@ -43,6 +47,7 @@ export const AdaptiveScreeningCard: React.FC<AdaptiveScreeningCardProps> = ({
 
   useEffect(() => {
     let mounted = true;
+    setLoadError('');
     setIsLoadingScale(true);
     apiClient
       .getScreeningScale(activeScaleType)
@@ -50,13 +55,45 @@ export const AdaptiveScreeningCard: React.FC<AdaptiveScreeningCardProps> = ({
         if (!mounted) return;
         setScaleData(dto);
       })
+      .catch((error) => {
+        if (mounted) setLoadError(error instanceof Error ? error.message : 'Chưa tải được bộ câu hỏi rà soát.');
+      })
       .finally(() => {
         if (mounted) setIsLoadingScale(false);
       });
     return () => {
       mounted = false;
     };
-  }, [activeScaleType]);
+  }, [activeScaleType, reloadNonce]);
+
+  if (loadError) {
+    return (
+      <div
+        role="alert"
+        className="rounded-[24px] bg-[#FFFCF7] border border-[#EAB59E] p-4 space-y-3 text-[#8C2F16]"
+      >
+        <p className="text-[13px] font-medium leading-relaxed">{loadError}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="min-h-[38px] px-4 rounded-full bg-[#1F5C43] hover:bg-[#174834] text-white text-[12.5px] font-bold cursor-pointer transition-colors"
+          >
+            Thử tải lại
+          </button>
+          {onDismiss && (
+            <button
+              type="button"
+              onClick={onDismiss}
+              className="min-h-[38px] px-3.5 rounded-full border border-[#E7E8DE] bg-white text-[12.5px] font-semibold text-[#756455] hover:text-[#1F5C43] cursor-pointer transition-colors"
+            >
+              Đóng
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const totalQuestions = scaleData?.questions.length || 0;
   const answeredCount = scaleData
@@ -65,11 +102,13 @@ export const AdaptiveScreeningCard: React.FC<AdaptiveScreeningCardProps> = ({
   const allAnswered = totalQuestions > 0 && answeredCount === totalQuestions;
 
   const handleSelectOption = (questionId: string, value: number) => {
+    setSubmitError('');
     setAnswers((prev) => ({ ...prev, [questionId]: value }));
   };
 
   const handleSubmit = async () => {
     if (!scaleData || !allAnswered) return;
+    setSubmitError('');
     setIsSubmitting(true);
     try {
       const res = await apiClient.submitScreening(scaleData.scaleType, answers);
@@ -78,6 +117,10 @@ export const AdaptiveScreeningCard: React.FC<AdaptiveScreeningCardProps> = ({
       if (res.riskSnapshot.currentTier === 'L4' || res.phq9Item9Score >= 2) {
         onOpenCrisisDrawer?.();
       }
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error ? error.message : 'Chưa thể gửi kết quả rà soát lúc này. Bạn hãy thử lại nhé.'
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -197,6 +240,7 @@ export const AdaptiveScreeningCard: React.FC<AdaptiveScreeningCardProps> = ({
                             <button
                               key={opt.value}
                               type="button"
+                              aria-pressed={isSelected}
                               onClick={() => handleSelectOption(q.id, opt.value)}
                               className={`rounded-xl px-2.5 py-2 text-left text-[11.5px] border transition-all active:scale-[0.98] cursor-pointer flex items-center gap-1.5 ${
                                 isSelected
@@ -223,19 +267,25 @@ export const AdaptiveScreeningCard: React.FC<AdaptiveScreeningCardProps> = ({
                 })}
               </div>
 
+              {submitError && (
+                <p role="alert" className="rounded-xl bg-[#FFEFE6] border border-[#EAB59E] px-3 py-2 text-[12.5px] text-[#8C2F16]">
+                  {submitError}
+                </p>
+              )}
+
               <div className="flex items-center justify-between gap-2 pt-1">
                 <span className="text-[11px] text-[#756455] italic">
                   * Công cụ tự rà soát hỗ trợ, không thay thế chẩn đoán y khoa.
                 </span>
-                <button
+                <LoadingButton loading={isSubmitting}
                   type="button"
                   onClick={handleSubmit}
                   disabled={!allAnswered || isSubmitting}
                   className="h-10 px-5 rounded-full bg-[#1F5C43] text-white text-[13px] font-bold flex items-center gap-1.5 shadow-xs transition-all active:scale-95 disabled:bg-[#C8D3C9] disabled:cursor-not-allowed shrink-0 cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-[17px]">check_circle</span>
-                  <span>{isSubmitting ? 'Đang tổng hợp...' : 'Xem phản hồi'}</span>
-                </button>
+                  <span>Xem phản hồi</span>
+                </LoadingButton>
               </div>
             </>
           )}

@@ -89,10 +89,10 @@ export const BottomNavigation: React.FC<BottomNavProps> = ({
       <div className="relative -top-2 flex min-w-[54px] flex-col items-center">
         <button
           onClick={onFloatingAdd}
-          aria-label="Tạo nhật ký mới"
-          title="Viết nhật ký mới"
+          aria-label="Mở tác vụ nhanh"
+          title="Thêm nhanh"
           type="button"
-          className="w-13 h-13 rounded-full bg-[var(--color-primary)] hover:bg-[var(--color-primary)] active:scale-95 text-white flex items-center justify-center shadow-[0_4px_16px_rgba(31,92,67,0.32)] transition-all cursor-pointer ring-4 ring-[var(--color-background)]"
+          className="w-13 h-13 rounded-full bg-[var(--color-primary)] hover:bg-[#174834] active:scale-95 text-white flex items-center justify-center shadow-[0_4px_16px_rgba(31,92,67,0.32)] transition-all cursor-pointer ring-4 ring-[var(--color-background)]"
         >
           <span className="material-symbols-outlined text-[26px] font-bold">add</span>
         </button>
