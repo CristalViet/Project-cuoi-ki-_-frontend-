@@ -62,9 +62,17 @@ function AuthenticatedApp() {
     const timer = session ? window.setTimeout(expired, Math.max(0, session.expiresAt - Date.now())) : undefined;
     return () => { window.removeEventListener(AUTH_EXPIRED_EVENT, expired); window.clearTimeout(timer); };
   }, [session]);
-  if (window.location.pathname === '/contact-invitation') return <ContactInvitationScreen />;
-  if (!session) return <AuthScreen onAuthenticated={setSession} />;
-  return <MindCareApp key={session.user.id} user={session.user} onSignedOut={() => { clearSession(); setSession(null); }} />;
+  const pathname = window.location.pathname.replace(/\/$/, '');
+  const params = new URLSearchParams(window.location.search);
+  if (pathname === '/contact-invitation' || pathname === '/app/contact-invitation') return <ContactInvitationScreen />;
+  if (!session || (params.has('uid') && params.has('token'))) return <>
+    <AuthScreen onAuthenticated={setSession} />
+    <PwaUpdatePrompt isComposing={false} />
+  </>;
+  return <>
+    <MindCareApp key={session.user.id} user={session.user} onSignedOut={() => { clearSession(); setSession(null); }} />
+    {session.user.role !== 'user' && <PwaUpdatePrompt isComposing={false} />}
+  </>;
 }
 
 function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: () => void }) {

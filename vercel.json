@@ -22,6 +22,10 @@
     }
   ],
   "rewrites": [
-    { "source": "/((?!api/|assets/|icons/|sw\\.js|workbox-.*\\.js|registerSW\\.js|manifest\\.webmanifest).*)", "destination": "/index.html" }
+    { "source": "/app", "destination": "/app/index.html" },
+    { "source": "/app/contact-invitation", "destination": "/app/index.html" },
+    { "source": "/contact-invitation", "destination": "/app/index.html" },
+    { "source": "/reset", "destination": "/app/index.html" },
+    { "source": "/reset-password", "destination": "/app/index.html" }
   ]
 }

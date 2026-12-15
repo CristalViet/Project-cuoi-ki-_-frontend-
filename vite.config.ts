@@ -1,8 +1,41 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig, loadEnv} from 'vite';
+import {defineConfig, loadEnv, type Connect, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+
+const appEntryPaths = new Set(['/app', '/app/contact-invitation', '/contact-invitation', '/reset', '/reset-password']);
+
+function mindCarePages(): Plugin {
+  const serveAppEntry: Connect.NextHandleFunction = (request, _response, next) => {
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    if ((request.method === 'GET' || request.method === 'HEAD') &&
+        appEntryPaths.has(url.pathname.replace(/\/$/, ''))) {
+      request.url = '/app/index.html' + url.search;
+    }
+    next();
+  };
+  return {
+    name: 'mindcare-pages',
+    enforce: 'post',
+    configureServer(server) {
+      server.middlewares.use(serveAppEntry);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(serveAppEntry);
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, context) {
+        // The public landing page is neither the install entry point nor the PWA shell.
+        if (context.path === '/index.html' || context.path === '/') {
+          return html.replace(/<link rel="manifest" href="\/manifest\.webmanifest"[^>]*>/, '');
+        }
+        return html;
+      },
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
@@ -12,7 +45,7 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       VitePWA({
         registerType: 'prompt',
-        injectRegister: 'auto',
+        injectRegister: null,
         includeAssets: ['icons/favicon.svg', 'icons/apple-touch-icon-180x180.png'],
         manifest: {
           name: 'MindCare',
@@ -20,8 +53,10 @@ export default defineConfig(({ mode }) => {
           description:
             'Ứng dụng chăm sóc sức khỏe tinh thần và đồng hành cảm xúc an toàn, riêng tư dành cho sinh viên.',
           lang: 'vi',
-          start_url: '/',
-          scope: '/',
+          // Preserve the identity of installations made before the app moved.
+          id: '/',
+          start_url: '/app/',
+          scope: '/app/',
           display: 'standalone',
           background_color: '#FAF7EE',
           theme_color: '#1F5C43',
@@ -49,9 +84,10 @@ export default defineConfig(({ mode }) => {
         workbox: {
           // Precache only the static application shell & icons (no large unused reference assets or user data)
           globPatterns: ['**/*.{js,css,html,svg,woff2}', 'icons/*.png'],
+          globIgnores: ['index.html'],
           cleanupOutdatedCaches: true,
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallback: '/app/index.html',
+          navigateFallbackAllowlist: [/^\/app(?:\/|\?|$)/],
           runtimeCaching: [
             {
               // Static Google Fonts stylesheets
@@ -102,10 +138,20 @@ export default defineConfig(({ mode }) => {
           ],
         },
       }),
+      mindCarePages(),
     ],
+    appType: 'mpa',
+    build: {
+      rolldownOptions: {
+        input: {
+          landing: path.resolve(import.meta.dirname, 'index.html'),
+          app: path.resolve(import.meta.dirname, 'app/index.html'),
+        },
+      },
+    },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': import.meta.dirname,
       },
     },
     server: {

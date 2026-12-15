@@ -57,6 +57,6 @@ export function ContactInvitationScreen() {
   return <main className="min-h-screen bg-[#FAF7EE] p-6 flex items-center justify-center text-[#285C3D]"><section className="max-w-md w-full bg-white rounded-3xl p-6 space-y-5 border">
     <h1 className="font-bold text-xl">Lời mời làm người liên hệ tin cậy</h1><p>Xác nhận nếu bạn đồng ý làm người liên hệ của người đã gửi lời mời này.</p>
     {!token && <p role="alert">Liên kết thiếu mã xác minh.</p>}{error && <p role="alert" className="text-red-700">{error}</p>}{result ? <p role="status">{result}</p> : <div className="flex gap-4"><LoadingButton loading={pending === 'accept'} disabled={busy || !token} onClick={() => { void respond(true); }}>Đồng ý</LoadingButton><LoadingButton loading={pending === 'decline'} disabled={busy || !token} onClick={() => { void respond(false); }}>Từ chối</LoadingButton></div>}
-    <a className="block underline" href="/">Về MindCare</a>
+    <a className="block underline" href="/app/">Mở MindCare</a>
   </section></main>;
 }
