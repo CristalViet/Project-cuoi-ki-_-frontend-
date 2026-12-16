@@ -44,8 +44,8 @@ Giao diện trình viết không hiển thị thanh kết nối máy chủ hoặ
 
 ## Cộng đồng và metadata đã bổ sung
 
-- **Cộng đồng:** `/community/posts`, chi tiết bài, `/replies`, `/hide`, `/report`, `/community/replies/{id}`, báo cáo phản hồi và `/community/preferences`. Góc sẻ chia nối feed, bài của tôi, lọc chủ đề, viết/sửa/xóa bài, mở/đóng phản hồi, viết/sửa/xóa phản hồi, ẩn bài và lưu/bỏ lọc chủ đề. Khôi phục giao diện paper boat/hòm thư trong `SharingFlowScreen.tsx` từ commit `9a7e1db`, gồm GIF Mochi mobile, khung hòm thư desktop, phong bì đọc thư và hiệu ứng chuyển thuyền giấy. Adapter tải các trang từ API, ghép thư chung với thư của mình, không thêm thư mẫu khi trống hoặc lỗi.
-- **Hòm thư nhận phản hồi:** lấy hồi đáp của từng bài thuộc người dùng từ API, gắn đúng bài gốc và không dùng badge/phản hồi mẫu. “Thư của tôi”, viết/sửa/xóa thư, bật/tắt hồi đáp, phản hồi, sửa/xóa/báo cáo hồi đáp, ẩn/báo cáo thư và bộ lọc chủ đề dùng API main.
+- **Cộng đồng:** `/community/posts`, chi tiết bài, `/replies`, `/hide`, `/report`, `/community/replies/{id}`, báo cáo phản hồi và `/community/preferences`. Góc sẻ chia nối feed, bài của tôi, lọc chủ đề, viết/sửa/xóa bài, mở/đóng phản hồi, viết/sửa/xóa phản hồi, ẩn bài và lưu/bỏ lọc chủ đề. Giao diện paper boat/hòm thư trong `SharingFlowScreen.tsx` giữ GIF Mochi mobile, khung desktop và các chuyển cảnh. Ban đầu chỉ tải trang đầu 20 thư; “Thư của tôi” tải khi mở, các danh sách có nút tải thêm. Không thêm thư mẫu khi trống hoặc lỗi.
+- **Hòm thư nhận phản hồi:** `GET /community/inbox?page=1&limit=20` trả phản hồi published của người khác tới bài của tài khoản, kèm `post` là bài gốc. Thư, phản hồi và tùy chọn tải độc lập: mở thư được ngay khi feed sẵn sàng; không đợi phản hồi của mọi bài. Lỗi có nút thử lại riêng từng phần. Phản hồi cũ, gồm các ID đã lưu trên thiết bị, truy cập qua “Tải thêm phản hồi”. Backend cần có endpoint inbox mới; không cần migration.
 - **Trạng thái cá nhân của hòm thư:** lưu trữ, bỏ khỏi hòm thư và đánh dấu yêu thích phản hồi chỉ lưu trên thiết bị theo tài khoản. Không xóa hay gửi lượt thích lên máy chủ. Bản nháp thư/hồi đáp tách theo tài khoản và tab. Tin riêng vẫn chỉ là bản nháp trên thiết bị, chưa có API gửi/nhận.
 - **Asset gốc:** GIF Mochi, nền hòm thư và sprite Mochi được khôi phục từ Git LFS tại commit trên và đối chiếu SHA-256. Clone/deploy cần tải nội dung Git LFS, không chỉ các file con trỏ.
 - **Quản lý cộng đồng:** admin/support xem `/admin/community/reports`, cập nhật trạng thái báo cáo và ẩn/hiện bài hoặc phản hồi. Panel nằm trong màn hình tài khoản hỗ trợ/quản trị. Báo cáo chỉ ghi nhận để con người xem xét; không tự phân loại rủi ro hay kiểm duyệt AI.
@@ -103,10 +103,11 @@ Production cần reverse proxy `/api` về Django hoặc cấu hình API origin 
 
 ## Kiểm tra tích hợp
 
-- `npm test`: 33 kiểm thử hợp đồng adapter, JWT/hết phiên, lỗi API/mạng, phân trang, dữ liệu thiếu, journal preview/detail, consent, contact, chat và tính năng chưa hỗ trợ.
+- `npm test`: 37 kiểm thử hợp đồng adapter, JWT/hết phiên, lỗi API/mạng, phân trang, dữ liệu thiếu, journal preview/detail, consent, contact, chat, inbox và tính năng chưa hỗ trợ.
 - Backend: 96 kiểm thử Django với SQLite tạm; gồm metadata, xác thực/quyền sở hữu, ảnh, loại dữ liệu khỏi AI, cộng đồng và quản lý báo cáo.
 - `npm run lint`: kiểm tra TypeScript.
 - `npm run build`: tạo bản production và service worker.
+- `node tests/sharing.e2e.mjs`: kiểm tra màn Góc sẻ chia trên Vite cổng 3038 và Chrome headless debug cổng 9268 với hồ sơ trình duyệt kiểm thử riêng. Toàn bộ API được giả lập trước khi app chạy; không dùng tài khoản, DB hay AI thật. Kiểm tra thư dùng được khi inbox chậm, phân trang, thử lại độc lập và bố cục desktop/mobile.
 - Kiểm thử Chrome với backend main thật trong môi trường SQLite tạm: đăng ký/đăng nhập, tạo và cập nhật check-in, kiểm tra điều hướng check-in trước nhật ký, viết sau, lỗi lưu, bật/tắt quyền AI khi sửa, lưu nhật ký/ảnh/metadata và tải lại, cộng đồng đăng/sửa bài/phản hồi, liên hệ, kế hoạch an toàn, consent, thống kê, chat, lỗi lưu giữ bản nháp, thông báo, hết phiên, admin phân công và support xem xét.
 
 Kiểm thử trình duyệt dùng responder giả lập chỉ trong tiến trình test, không đo chất lượng model hoặc xác nhận gửi email/SMS thực tế. Không dùng DB hay tài khoản thật cho các thao tác kiểm thử này.

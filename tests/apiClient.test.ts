@@ -1,7 +1,8 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { apiClient, ApiError, AUTH_EXPIRED_EVENT, clearSession, DEFAULT_CONSENT_PROFILE, DEFAULT_RISK_SNAPSHOT, getSession, mapCheckIn, readPendingChat, savePendingChat } from '../src/services/apiClient';
+import { apiClient, ApiError, AUTH_EXPIRED_EVENT, clearSession, DEFAULT_CONSENT_PROFILE, DEFAULT_RISK_SNAPSHOT, getSession, mapChatMessage, mapCheckIn, readPendingChat, savePendingChat } from '../src/services/apiClient';
 import type { CheckIn, JournalEntry } from '../src/types';
+import type { CommunityInboxReply, CommunityPost } from '../src/services/apiClient';
 
 class MemoryStorage {
   values = new Map<string, string>();
@@ -27,6 +28,32 @@ beforeEach(() => {
   };
 });
 const login = () => apiClient.login('an@example.test', 'password');
+
+test('safety guidance survives chat history mapping with unchanged legacy message metadata', async () => {
+  await login();
+  const created_at = '2026-12-15T00:00:00Z';
+  const safety_guidance = {
+    ui_mode: 'urgent_crisis', assessment_status: 'VALID', case_id: 'case-1', case_status: 'OPEN',
+    alert_disclosure: 'Đang chờ gửi.', moderator_disclosure: null, human_support_available: true,
+  } as const;
+  const assistant = { id: 'assistant', role: 'assistant', content: 'Hướng dẫn', created_at, metadata: { status: 'safety_override' } } as const;
+  handler = path => path.includes('request-status') ? reply(null) : reply({ items: [{ ...assistant, safety_guidance }], next_cursor: null });
+  const [message] = await apiClient.getChatMessages('session');
+  assert.deepEqual(message.safetyGuidance, safety_guidance);
+  assert.equal(mapChatMessage(assistant).safetyGuidance, undefined);
+});
+
+test('safety mutations send explicit recipient acceptance and only the selected consent', async () => {
+  await login();
+  handler = () => reply({});
+  await apiClient.confirmPhoneOtp('contact-1', '123456', false);
+  assert.deepEqual(calls.at(-1)?.body, { action: 'confirm_otp', otp_code: '123456', recipient_accepted: false });
+  await apiClient.updateSafetyConsent('journal_safety_analysis', true);
+  assert.equal(calls.at(-1)?.path, '/safety/consent');
+  assert.deepEqual(calls.at(-1)?.body, { journal_safety_analysis: true });
+  await apiClient.reportUnsafeContact('contact-1');
+  assert.equal(calls.at(-1)?.path, '/safety/trusted-contacts/contact-1/report-unsafe');
+});
 
 test('chat selection, follow-up and session deletion target the selected server session', async () => {
   await login();
@@ -60,6 +87,8 @@ test('history maps proposal, feedback and reply links without exposing internal 
       client_message_id: 'turn-1', proposal_status: 'pending', extracted_checkin_proposal: { checkin_date: '2026-11-29', sleep_hours: 5 } } },
     { id: 'a', role: 'assistant', content: 'Mình lắng nghe.', created_at: '2026-11-29T10:00:01Z', reply_to_message_id: 'u',
       metadata: { status: 'ok', feedback: { helpful: true, recommendation_status: 'tried' }, source_refs: ['private'] } },
+    { id: 'fallback', role: 'assistant', content: 'Bạn có thể thử lại.', created_at: '2026-11-29T10:00:02Z',
+      metadata: { status: 'degraded', fallback_kind: 'invalid_response', fallback_reason: 'INVALID_MODEL_OUTPUT' } },
   ], next_cursor: null });
   const rows = await apiClient.getChatMessages('s');
   assert.equal(rows[0].proposal?.sleep_hours, 5);
@@ -67,6 +96,8 @@ test('history maps proposal, feedback and reply links without exposing internal 
   assert.equal(rows[1].replyToMessageId, 'u');
   assert.equal(rows[1].feedback?.helpful, true);
   assert.equal('source_refs' in rows[1], false);
+  assert.equal(rows[2].fallbackKind, 'invalid_response');
+  assert.equal('fallback_reason' in rows[2], false);
 });
 
 test('proposal confirm, reject and feedback preserve the API contract', async () => {
@@ -263,6 +294,59 @@ test('paper mailbox preserves empty responses and surfaces failures instead of i
   assert.deepEqual(await apiClient.getCommunityLetters(), []);
   handler = () => new Response(JSON.stringify({ error: { code: 'SERVER_UNAVAILABLE' } }), { status: 503 });
   await assert.rejects(apiClient.getCommunityLetters(), (error: ApiError) => error.status === 503);
+});
+
+test('paper mailbox pages preserve server pagination without fetching other pages or per-letter details', async () => {
+  await login();
+  const post: CommunityPost = { id: 'own', alias: 'Server alias', title: 'Original title', content: 'Original content', topic: 'Study', replies_allowed: false, reply_count: 3, status: 'hidden', content_warning: 'Sensitive', is_own: true, created_at: '2026-11-20T08:00:00Z', updated_at: '2026-11-20T08:00:00Z' };
+  handler = path => reply({ items: [{ ...post, is_own: path.includes('mine=true') }], page: path.includes('page=3') ? 3 : 1, limit: 20, total: 65 });
+  const getLettersPage = apiClient.getCommunityLettersPage;
+  const first = await getLettersPage();
+  assert.equal(first.items[0].isOwn, false);
+  const own = await getLettersPage(true, 3);
+  assert.deepEqual({ page: own.page, limit: own.limit, total: own.total }, { page: 3, limit: 20, total: 65 });
+  assert.equal(own.items.length, 1); assert.equal(own.items[0].id, 'own');
+  assert.equal(own.items[0].title, post.title); assert.equal(own.items[0].content, post.content);
+  assert.equal(own.items[0].replyCount, 3); assert.equal(own.items[0].repliesAllowed, false);
+  assert.equal(own.items[0].status, 'hidden'); assert.equal(own.items[0].contentWarning, 'Sensitive');
+  assert.equal(own.items[0].isOwn, true); assert.equal(own.items[0].decision, 'not_automatically_assessed');
+  assert.deepEqual(calls.slice(1).map(call => call.path), [
+    '/community/posts?mine=false&topic=&page=1&limit=20',
+    '/community/posts?mine=true&topic=&page=3&limit=20',
+  ]);
+});
+
+test('community inbox pages include their original post without per-post or reply-history requests', async () => {
+  await login();
+  const post: CommunityPost = { id: 'original-post', alias: 'Owner alias', title: 'Original title', content: 'Original content', topic: 'Study', replies_allowed: true, reply_count: 21, status: 'published', content_warning: null, is_own: true, created_at: '2026-11-20T08:00:00Z', updated_at: '2026-11-20T08:00:00Z' };
+  const item: CommunityInboxReply = { id: 'reply-1', post_id: post.id, alias: 'Reply alias', content: 'Server reply', status: 'published', is_own: false, created_at: '2026-11-21T08:00:00Z', post };
+  handler = path => reply({ items: [{ ...item, id: path.includes('page=2') ? 'reply-21' : item.id }], page: path.includes('page=2') ? 2 : 1, limit: 20, total: 21 });
+  const first = await apiClient.getCommunityInbox();
+  assert.deepEqual(first, { items: [item], page: 1, limit: 20, total: 21 });
+  const second = await apiClient.getCommunityInbox(2);
+  assert.deepEqual(second, { items: [{ ...item, id: 'reply-21' }], page: 2, limit: 20, total: 21 });
+  assert.deepEqual(calls.slice(1).map(call => call.path), ['/community/inbox?page=1&limit=20', '/community/inbox?page=2&limit=20']);
+  assert.equal(new Headers(calls.at(-1)!.init.headers).get('Authorization'), 'Bearer test-token');
+});
+
+test('bounded mailbox and inbox pages preserve empty server responses', async () => {
+  await login();
+  const empty = { items: [], page: 1, limit: 20, total: 0 };
+  handler = () => reply(empty);
+  assert.deepEqual(await apiClient.getCommunityLettersPage(), empty);
+  assert.deepEqual(await apiClient.getCommunityInbox(), empty);
+  assert.equal(calls.length, 3);
+});
+
+test('bounded mailbox and inbox failures stay errors without falling back to full history or sample data', async () => {
+  await login();
+  handler = () => new Response(JSON.stringify({ error: { code: 'SERVER_UNAVAILABLE', message: 'Temporarily unavailable' } }), { status: 503 });
+  await assert.rejects(apiClient.getCommunityLettersPage(), (error: ApiError) => error.status === 503 && error.code === 'SERVER_UNAVAILABLE');
+  await assert.rejects(apiClient.getCommunityInbox(), (error: ApiError) => error.status === 503 && error.code === 'SERVER_UNAVAILABLE');
+  assert.deepEqual(calls.slice(1).map(call => call.path), ['/community/posts?mine=false&topic=&page=1&limit=20', '/community/inbox?page=1&limit=20']);
+  globalThis.fetch = async () => { throw new TypeError('offline'); };
+  await assert.rejects(apiClient.getCommunityLettersPage(), (error: ApiError) => error.code === 'NETWORK_ERROR');
+  await assert.rejects(apiClient.getCommunityInbox(), (error: ApiError) => error.code === 'NETWORK_ERROR');
 });
 
 test('AI reports create the selected window and read persisted job status and report with JWT', async () => {

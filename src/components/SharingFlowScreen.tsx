@@ -5,6 +5,7 @@ import { LetterboxArtwork } from './LetterboxArtwork';
 import { DesktopMailboxBackdrop, HeaderFlowerCluster } from './DesktopMailboxStage';
 import { apiClient, CommunityReply, errorMessage, getSession, mapCommunityLetter } from '../services/apiClient';
 import { useToast } from './ToastProvider';
+import { useCommunityMailbox } from '../hooks/useCommunityMailbox';
 import {
   MochiHappyCompanion,
   MochiThinkingCompanion,
@@ -286,9 +287,11 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
   const [postTopic, setPostTopic] = useState<string>('Cảm xúc');
   const [allowReplies, setAllowReplies] = useState<boolean>(true);
   const [isPublishing, setIsPublishing] = useState(false);
-  const [isLoadingLetters, setIsLoadingLetters] = useState(true);
   const [replies, setReplies] = useState<Reply[]>([]);
   const [paperMailboxView, setPaperMailboxView] = useState<PaperMailboxView>('check');
+  const mailbox = useCommunityMailbox(paperMailboxView === 'mine');
+  const isLoadingLetters = mailbox.feed.loading && !mailbox.feed.loaded;
+  const isLoadingMine = !mailbox.mine.loaded && !mailbox.mine.error;
   const [handledReplyIds, setHandledReplyIds] = useState<string[]>(() => readStringArraySetting('mindcare_mailbox_handled'));
   const [archivedReplyIds, setArchivedReplyIds] = useState<string[]>(() => readStringArraySetting('mindcare_mailbox_archived'));
   const [handledPaperLetterIds, setHandledPaperLetterIds] = useState<string[]>([]);
@@ -329,8 +332,13 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
   const publishingLock = useRef(false);
   const replyLock = useRef(false);
   const pendingMutation = useRef(false);
-  const [mailboxError, setMailboxError] = useState('');
-  const [reloadKey, setReloadKey] = useState(0);
+  const deletedPostIds = useRef(new Set<string>());
+  const deletedReplyIds = useRef(new Set<string>());
+  const updatedLetters = useRef(new Map<string, CommunityLetter>());
+  const updatedReplies = useRef(new Map<string, Reply>());
+  const preferencesVersion = useRef(0);
+  const [preferencesError, setPreferencesError] = useState('');
+  const [preferencesReloadKey, setPreferencesReloadKey] = useState(0);
   const [revealedCwIds, setRevealedCwIds] = useState<string[]>([]);
   const revealContentWarning = (id: string) => {
     setRevealedCwIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
@@ -347,32 +355,44 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
     try { await action(); } catch (error) { showToast(errorMessage(error), 'error'); }
     finally { pendingMutation.current = false; setBusy(false); setPendingAction(''); }
   };
+  const mergeLetters = (previous: CommunityLetter[], incoming: CommunityLetter[]) =>
+    [...new Map([...previous, ...incoming].map(letter => [letter.id, updatedLetters.current.get(letter.id) || letter])).values()]
+      .filter(letter => !deletedPostIds.current.has(letter.id));
+  const mergeReplies = (previous: Reply[], incoming: Reply[]) =>
+    [...new Map([...previous, ...incoming, ...updatedReplies.current.values()].map(reply => [reply.id, reply])).values()]
+      .filter(reply => !deletedReplyIds.current.has(reply.id) && !deletedPostIds.current.has(reply.postId));
+  const refreshPostPages = () => {
+    void mailbox.feed.refresh();
+    void mailbox.mine.refreshIfStarted();
+    void mailbox.inbox.refresh();
+  };
   useEffect(() => {
     let active = true;
-    setIsLoadingLetters(true); setMailboxError('');
-    (async () => {
-      try {
-        const [remote, preferences] = await Promise.all([apiClient.getCommunityLetters(), apiClient.getCommunityPreferences()]);
-        if (!active) return;
-        setLetters(remote); setBlockedCommunityTopics(preferences.blocked_topics);
-        const own = remote.filter(letter => letter.isOwn);
-        const received: Reply[] = [];
-        for (let index = 0; index < own.length; index += 5) {
-          const batches = await Promise.all(own.slice(index, index + 5).map(post => apiClient.getCommunityReplies(post.id)));
-          received.push(...batches.flat().map(mapReply));
-        }
-        if (active) setReplies(previous => [...new Map([...previous, ...received].map(reply => [reply.id, reply])).values()]);
-      } catch (error) { if (active) setMailboxError(errorMessage(error)); }
-      finally { if (active) setIsLoadingLetters(false); }
-    })();
+    const version = ++preferencesVersion.current;
+    setPreferencesError('');
+    apiClient.getCommunityPreferences().then(preferences => {
+      if (active && version === preferencesVersion.current) setBlockedCommunityTopics(preferences.blocked_topics);
+    }).catch(error => { if (active && version === preferencesVersion.current) setPreferencesError(errorMessage(error)); });
     return () => { active = false; };
-  }, [reloadKey]);
+  }, [preferencesReloadKey]);
+  useEffect(() => {
+    setLetters(previous => mergeLetters(previous, mailbox.feed.items));
+  }, [mailbox.feed.items]);
+  useEffect(() => {
+    setLetters(previous => mergeLetters(previous, mailbox.mine.items));
+  }, [mailbox.mine.items]);
+  useEffect(() => {
+    const received = mailbox.inbox.items;
+    setReplies(previous => mergeReplies(previous, received.map(mapReply)));
+    // Include original posts even when they are older than the first page of "My letters".
+    setLetters(previous => mergeLetters(previous, received.map(reply => mapCommunityLetter(reply.post))));
+  }, [mailbox.inbox.items]);
   useEffect(() => {
     if (!selectedLetter.id) return;
     let active = true;
     setLoadingReplies(true);
     apiClient.getCommunityReplies(selectedLetter.id).then(rows => {
-      if (active) setReplies(previous => [...previous.filter(reply => reply.postId !== selectedLetter.id), ...rows.map(mapReply)]);
+      if (active) setReplies(previous => mergeReplies(previous.filter(reply => reply.postId !== selectedLetter.id), rows.map(mapReply)));
     }).catch(error => { if (active) showToast(errorMessage(error), 'error'); }).finally(() => { if (active) setLoadingReplies(false); });
     return () => { active = false; };
   }, [selectedLetter.id]);
@@ -545,7 +565,9 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
       const fields = { content: postText.trim(), topic: postTopic, replies_allowed: allowReplies };
       const row = editingPostId ? await apiClient.updateCommunityPost(editingPostId, fields) : await apiClient.createCommunityPost({ ...fields, title: '' });
       const letter = mapCommunityLetter(row);
+      updatedLetters.current.set(letter.id, letter);
       setLetters(previous => [letter, ...previous.filter(item => item.id !== letter.id)]);
+      refreshPostPages();
       setSelectedLetter(letter); setEditingPostId(null); setPostText('');
       setHistory([]);
       if (letter.status === 'hidden') { setPaperMailboxView('mine'); setRoute('feed'); }
@@ -559,8 +581,14 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
     replyLock.current = true; setIsReplySending(true);
     try {
       const reply = mapReply(await apiClient.createCommunityReply(selectedLetter.id, replyText.trim()));
+      updatedReplies.current.set(reply.id, reply);
       setReplies(previous => [...previous, reply]);
-      setLetters(previous => previous.map(letter => letter.id === selectedLetter.id ? { ...letter, replyCount: letter.replyCount + 1 } : letter));
+      setLetters(previous => previous.map(letter => {
+        if (letter.id !== selectedLetter.id) return letter;
+        const updated = { ...letter, replyCount: letter.replyCount + 1 };
+        updatedLetters.current.set(letter.id, updated);
+        return updated;
+      }));
       setReplyText(''); setHistory([]); setRoute('feed');
       runPaperHandoff(selectedLetter.id);
       showToast('Đã gửi hồi đáp.', 'success');
@@ -569,6 +597,7 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
   };
   const toggleSelectedReplies = () => void mutate(async () => {
     const letter = mapCommunityLetter(await apiClient.updateCommunityPost(selectedLetter.id, { replies_allowed: !selectedLetter.repliesAllowed }));
+    updatedLetters.current.set(letter.id, letter);
     setSelectedLetter(letter); setLetters(previous => previous.map(item => item.id === letter.id ? letter : item));
     setShowLetterMenu(false);
   }, 'toggle-replies');
@@ -576,8 +605,10 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
     if (!window.confirm('Xóa lá thư này và các hồi đáp của thư?')) return;
     void mutate(async () => {
       await apiClient.deleteCommunityPost(selectedLetter.id);
+      deletedPostIds.current.add(selectedLetter.id);
       setLetters(previous => previous.filter(item => item.id !== selectedLetter.id));
       setReplies(previous => previous.filter(reply => reply.postId !== selectedLetter.id));
+      refreshPostPages();
       setShowLetterMenu(false); setPaperMailboxView('mine'); setHistory([]); setRoute('feed');
       showToast('Đã xóa thư.', 'success');
     }, 'delete-post');
@@ -585,6 +616,7 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
   const hideSelectedLetter = () => void mutate(async () => {
     await apiClient.hideCommunityPost(selectedLetter.id);
     setHiddenLetterIds(previous => [...previous, selectedLetter.id]);
+    void mailbox.feed.refresh();
     setShowLetterMenu(false); setPaperMailboxView('check'); setHistory([]); setRoute('feed');
     showToast('Đã ẩn lá thư khỏi hòm thư của bạn.');
   }, 'hide-post');
@@ -593,8 +625,23 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
     setPostTopic(selectedLetter.topic); setAllowReplies(selectedLetter.repliesAllowed);
     setShowLetterMenu(false); go('anonymous-compose');
   };
+  const deleteReply = (reply: Reply) => {
+    if (!window.confirm('Xóa hồi đáp này?')) return;
+    void mutate(async () => {
+      await apiClient.deleteCommunityReply(reply.id);
+      deletedReplyIds.current.add(reply.id);
+      updatedReplies.current.delete(reply.id);
+      setReplies(previous => previous.filter(item => item.id !== reply.id));
+      setLetters(previous => previous.map(letter => {
+        if (letter.id !== reply.postId) return letter;
+        const updated = { ...letter, replyCount: Math.max(0, letter.replyCount - 1) };
+        updatedLetters.current.set(letter.id, updated);
+        return updated;
+      }));
+    }, `delete-reply:${reply.id}`);
+  };
   const renderReplyActions = (reply: Reply) => <div className="mt-3 flex flex-wrap gap-3 text-xs text-[var(--color-primary)]">
-    {reply.isOwn ? <><button type="button" disabled={busy} onClick={() => { setEditingReply(reply); setReplyEditText(reply.content); }}>Sửa hồi đáp</button><LoadingButton loading={pendingAction === `delete-reply:${reply.id}`} type="button" disabled={busy} onClick={() => { if (window.confirm('Xóa hồi đáp này?')) void mutate(async () => { await apiClient.deleteCommunityReply(reply.id); setReplies(previous => previous.filter(item => item.id !== reply.id)); setLetters(previous => previous.map(letter => letter.id === reply.postId ? { ...letter, replyCount: Math.max(0, letter.replyCount - 1) } : letter)); }, `delete-reply:${reply.id}`); }}>Xóa hồi đáp</LoadingButton></> : <button type="button" disabled={busy} onClick={() => { setReportTarget({ kind: 'reply', id: reply.id }); setReportReason(''); }}>Báo cáo hồi đáp</button>}
+    {reply.isOwn ? <><button type="button" disabled={busy} onClick={() => { setEditingReply(reply); setReplyEditText(reply.content); }}>Sửa hồi đáp</button><LoadingButton loading={pendingAction === `delete-reply:${reply.id}`} type="button" disabled={busy} onClick={() => deleteReply(reply)}>Xóa hồi đáp</LoadingButton></> : <button type="button" disabled={busy} onClick={() => { setReportTarget({ kind: 'reply', id: reply.id }); setReportReason(''); }}>Báo cáo hồi đáp</button>}
   </div>;
 
   const storePrivateDraft = (contactId: string, text: string): boolean => {
@@ -651,7 +698,12 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
   const setCommunityTopicBlocked = (topic: string, shouldBlock: boolean) => void mutate(async () => {
     const topics = shouldBlock ? [...new Set([...blockedCommunityTopics, topic])] : blockedCommunityTopics.filter(item => item !== topic);
     const result = await apiClient.saveCommunityPreferences(topics);
-    setBlockedCommunityTopics(result.blocked_topics); setShowLetterMenu(false); setPaperMailboxView('check'); setHistory([]); setRoute('feed');
+    preferencesVersion.current++;
+    setBlockedCommunityTopics(result.blocked_topics); setPreferencesError('');
+    // The filtered feed has different offsets; start pagination again.
+    setLetters(previous => previous.filter(letter => letter.isOwn));
+    void mailbox.feed.refresh();
+    setShowLetterMenu(false); setPaperMailboxView('check'); setHistory([]); setRoute('feed');
     showToast(shouldBlock ? `Đã ẩn chủ đề ${topic}.` : `Đã bật lại chủ đề ${topic}.`);
   }, `topic:${topic}`);
 
@@ -677,6 +729,18 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
         : 'Đã bỏ chặn người này trên thiết bị.'
     );
   };
+
+  const renderLoadError = (label: string, error: string, retry: () => void, loading = false) => error && (
+    <div role="alert" className="rounded-2xl border border-[#E7D8CB] bg-white/95 px-4 py-3 text-sm text-[#873E30]">
+      <p>{label}: {error}</p>
+      <button type="button" disabled={loading} className="mt-1 font-semibold underline disabled:opacity-50" onClick={retry}>Thử lại</button>
+    </div>
+  );
+  const renderMoreButton = (section: typeof mailbox.feed | typeof mailbox.inbox, label: string) => section.hasMore && (
+    <LoadingButton loading={section.loading} type="button" className="rounded-full border border-[#DDEBCF] bg-white/95 px-4 py-2 text-xs font-semibold text-[#1F5C43]" onClick={() => { void (section.error ? section.retry() : section.loadMore()); }}>
+      {label}
+    </LoadingButton>
+  );
 
   const renderMailboxShell = (
     children: React.ReactNode,
@@ -904,7 +968,24 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
           key={contentKey ?? paperMailboxView}
           className="paper-mail-content relative z-20 flex min-h-0 flex-1 flex-col"
         >
+          <div className="relative z-30 max-h-[30vh] shrink-0 space-y-2 overflow-y-auto">
+            {paperMailboxView === 'mine'
+              ? renderLoadError('Chưa tải được thư của bạn', mailbox.mine.error, () => { void mailbox.mine.retry(); }, mailbox.mine.loading)
+              : renderLoadError('Chưa tải được thư', mailbox.feed.error, () => { void mailbox.feed.retry(); }, mailbox.feed.loading)}
+            {renderLoadError('Chưa tải được phản hồi', mailbox.inbox.error, () => { void mailbox.inbox.retry(); }, mailbox.inbox.loading)}
+            {renderLoadError('Chưa tải được tùy chọn chủ đề', preferencesError, () => setPreferencesReloadKey(value => value + 1))}
+          </div>
           {children}
+          {(paperMailboxView === 'check' || paperMailboxView === 'mine' || paperMailboxView === 'archive') && (
+            <div className="relative z-20 mt-2 flex shrink-0 flex-wrap items-center justify-center gap-2" aria-live="polite">
+              {paperMailboxView === 'mine'
+                ? renderMoreButton(mailbox.mine, 'Tải thêm thư của tôi')
+                : paperMailboxView === 'check' && renderMoreButton(mailbox.feed, 'Tải thêm thư')}
+              {paperMailboxView !== 'mine' && (mailbox.inbox.loading && !mailbox.inbox.loaded
+                ? <LoadingIndicator label="Đang tải phản hồi…" className="rounded-full bg-white/95 px-3 py-2 text-xs" />
+                : renderMoreButton(mailbox.inbox, 'Tải thêm phản hồi'))}
+            </div>
+          )}
         </div>
 
         {paperHandoffActive && (
@@ -959,7 +1040,7 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
 
           {/* Mobile list (<768px): preserved with warm skeleton */}
           <div className="mt-4 flex-1 space-y-3 overflow-y-auto pr-1 md:hidden">
-            {isLoadingLetters ? (
+            {isLoadingMine ? (
               <div className="space-y-3" aria-label="Đang tải thư của bạn">
                 <div className="skeleton-warm animate-pulse h-36 w-full rounded-[20px] bg-[#F3ECE0] border border-[#E7DCC9]" />
                 <div className="skeleton-warm animate-pulse h-36 w-full rounded-[20px] bg-[#F3ECE0] border border-[#E7DCC9]" />
@@ -967,7 +1048,7 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
             ) : myLetters.length === 0 ? (
               <div className="rounded-[24px] border border-dashed border-[var(--color-border)] bg-white/90 p-8 text-center shadow-sm">
                 <span className="material-symbols-outlined text-[32px] text-[var(--color-secondary)]">mail_outline</span>
-                <p className="mt-2 text-[14px] font-bold text-[var(--color-primary)]">Bạn chưa gửi lá thư nào</p>
+                <p className="mt-2 text-[14px] font-bold text-[var(--color-primary)]">{mailbox.mine.error ? 'Chưa tải được thư của bạn' : 'Bạn chưa gửi lá thư nào'}</p>
                 <p className="mt-1 text-[12px] text-[var(--color-text-secondary)]">
                   Viết tâm sự ẩn danh bất kỳ lúc nào khi bạn muốn được lắng nghe.
                 </p>
@@ -1007,7 +1088,7 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
             </div>
 
             <div className="flex-1 divide-y divide-[var(--color-border)]/80 overflow-y-auto px-7">
-              {isLoadingLetters ? (
+              {isLoadingMine ? (
                 <div className="py-5 space-y-3" aria-label="Đang tải danh sách thư">
                   <div className="skeleton-warm animate-pulse h-20 w-full rounded-2xl bg-[#F4EFE4]" />
                   <div className="skeleton-warm animate-pulse h-20 w-full rounded-2xl bg-[#F4EFE4]" />
@@ -1018,7 +1099,7 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
                     mail_outline
                   </span>
                   <p className="mt-2 text-[15px] font-bold text-[var(--color-primary)]">
-                    Bạn chưa gửi lá thư nào
+                    {mailbox.mine.error ? 'Chưa tải được thư của bạn' : 'Bạn chưa gửi lá thư nào'}
                   </p>
                   <p className="mt-1 text-[12.5px] text-[var(--color-text-secondary)]">
                     Viết tâm sự ẩn danh bất kỳ lúc nào khi bạn muốn được lắng nghe.
@@ -1116,10 +1197,10 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
 
           {/* Mobile list (<768px): preserved */}
           <div className="mt-5 flex-1 space-y-3 overflow-y-auto pr-1 md:hidden">
-            {archivedReplies.length === 0 ? (
+            {mailbox.inbox.loading && !mailbox.inbox.loaded ? <LoadingIndicator label="Đang tải phản hồi đã lưu…" /> : archivedReplies.length === 0 ? (
               <div className="rounded-[24px] border border-dashed border-[var(--color-border)] bg-white/90 p-8 text-center shadow-sm">
                 <span className="material-symbols-outlined text-[32px] text-[var(--color-secondary)]">inventory_2</span>
-                <p className="mt-2 text-[14px] font-bold text-[var(--color-primary)]">Chưa có phản hồi nào được lưu</p>
+                <p className="mt-2 text-[14px] font-bold text-[var(--color-primary)]">{mailbox.inbox.error ? 'Chưa tải được phản hồi đã lưu' : mailbox.inbox.hasMore ? 'Chưa thấy phản hồi đã lưu trong các thư đã tải' : 'Chưa có phản hồi nào được lưu'}</p>
                 <p className="mt-1 text-[12px] text-[var(--color-text-secondary)]">
                   Khi nhận được lời động viên muốn giữ lại, bạn có thể thêm vào hộp lưu trữ.
                 </p>
@@ -1161,11 +1242,11 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
             </div>
 
             <div className="flex-1 divide-y divide-[var(--color-border)]/80 overflow-y-auto px-7">
-              {archivedReplies.length === 0 ? (
+              {mailbox.inbox.loading && !mailbox.inbox.loaded ? <LoadingIndicator label="Đang tải phản hồi đã lưu…" className="p-7" /> : archivedReplies.length === 0 ? (
                 <div className="py-12 text-center">
                   <span className="material-symbols-outlined text-[34px] text-[var(--color-secondary)]">inventory_2</span>
                   <p className="mt-2 text-[15px] font-bold text-[var(--color-primary)]">
-                    Chưa có phản hồi nào được lưu
+                    {mailbox.inbox.error ? 'Chưa tải được phản hồi đã lưu' : mailbox.inbox.hasMore ? 'Chưa thấy phản hồi đã lưu trong các thư đã tải' : 'Chưa có phản hồi nào được lưu'}
                   </p>
                   <p className="mt-1 text-[12.5px] text-[var(--color-text-secondary)]">
                     Khi nhận được lời động viên muốn giữ lại, bạn có thể thêm vào hộp lưu trữ.
@@ -1438,10 +1519,9 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
           </button>
         </div>
 
-        {mailboxError && <div role="alert" className="relative z-30 mt-4 rounded-2xl bg-white/95 p-4 text-sm text-[#873E30]"><p>{mailboxError}</p><button type="button" className="mt-2 font-semibold underline" onClick={() => setReloadKey(value => value + 1)}>Tải lại hòm thư</button></div>}
         {/* Bong bóng thoại của Mochi */}
         <div className="relative z-20 mt-4 flex flex-col items-center gap-2 md:mt-3 lg:mt-5">
-          {isLoadingLetters ? (
+          {isLoadingLetters && !hasPendingReply ? (
             <div
               className="skeleton-warm animate-pulse h-11 w-64 rounded-full bg-[#F3ECE0] border border-[#E7DCC9] shadow-sm"
               aria-label="Đang đồng bộ hòm thư cộng đồng"
@@ -1460,7 +1540,7 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
                     <span className="hidden md:inline">Một lá thư đang chờ bạn</span>
                   </>
                 ) : (
-                  'Hòm thư đang yên tĩnh'
+                  mailbox.feed.error ? 'Chưa tải được thư' : mailbox.inbox.loading ? 'Đang kiểm tra phản hồi…' : mailbox.inbox.error ? 'Chưa tải được phản hồi' : mailbox.feed.hasMore || mailbox.inbox.hasMore ? 'Bạn có thể tải thêm thư' : 'Hòm thư đang yên tĩnh'
                 )}
               </span>
               {/* Đuôi nhọn của bóng thoại chỉ xuống Mochi */}
@@ -1512,7 +1592,7 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
         <div className="relative z-20 -mx-4 -mb-5 rounded-t-[30px] border-t border-[#E7E8DE] bg-[#FFF8EF] px-5 pt-4 pb-6 shadow-[0_-14px_36px_rgba(31,92,67,0.14)] md:mx-auto md:mb-0 md:w-full md:max-w-[440px] md:rounded-[28px] md:border md:border-[#EFE4D5] md:bg-[#FAF8F3]/96 md:px-7 md:py-5 md:shadow-[0_14px_36px_rgba(31,92,67,0.14)]">
           <div className="flex flex-col gap-3">
             {/* Nút chính "Nhận một lá thư" / "Mở phản hồi" */}
-            {isLoadingLetters ? (
+            {isLoadingLetters && !hasPendingReply ? (
               <div
                 className="skeleton-warm animate-pulse h-[54px] md:h-[50px] w-full rounded-full bg-[#EDE4D3]"
                 aria-hidden="true"
@@ -2740,6 +2820,7 @@ export const SharingFlowScreen: React.FC<SharingFlowScreenProps> = ({
             event.preventDefault();
             void mutate(async () => {
               const reply = mapReply(await apiClient.updateCommunityReply(editingReply.id, replyEditText));
+              updatedReplies.current.set(reply.id, reply);
               setReplies(previous => previous.map(item => item.id === reply.id ? reply : item));
               setEditingReply(null); showToast('Đã cập nhật hồi đáp.', 'success');
             }, 'edit-reply');

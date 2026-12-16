@@ -29,7 +29,8 @@ export function useChat(enabled: boolean, onError: (message: string) => void, on
     if (!mounted.current) return;
     setMessages(previous => [...previous.filter(row => row.clientMessageId !== turn.id &&
       row.id !== result.user_message.id && row.id !== result.assistant_message.id),
-      mapChatMessage(result.user_message), mapChatMessage(result.assistant_message)]);
+      mapChatMessage(result.user_message), mapChatMessage({ ...result.assistant_message,
+        safety_guidance: result.safety_guidance ?? result.assistant_message.safety_guidance })]);
     remember(null); setFailed(false);
     setSessions(previous => previous.map(session => session.id === turn.sessionId
       ? { ...session, updated_at: result.assistant_message.created_at } : session));

@@ -15,10 +15,9 @@ interface Props {
 }
 
 const EMERGENCY_HOTLINES = [
-  { number: '115', href: 'tel:115', label: 'Cấp cứu y tế', desc: '24/7 toàn quốc' },
-  { number: '111', href: 'tel:111', label: 'Tổng đài Quốc gia', desc: 'Bảo vệ & hỗ trợ 24/7' },
-  { number: '096 306 1414', href: 'tel:0963061414', label: 'Đường dây nóng Ngày Mai', desc: 'Hỗ trợ tâm lý cộng đồng' },
-  { number: '1900 1267', href: 'tel:19001267', label: 'Tư vấn sức khỏe tâm thần', desc: 'Kết nối chuyên gia' },
+  { number: '115', href: 'tel:115', label: 'Cấp cứu y tế', desc: 'Hỗ trợ y tế khẩn cấp' },
+  { number: '111', href: 'tel:111', label: 'Bảo vệ trẻ em', desc: 'Hỗ trợ trẻ em và nạn nhân mua bán người' },
+  { number: '113', href: 'tel:113', label: 'Cảnh sát phản ứng nhanh', desc: 'Can thiệp tình huống nguy hiểm tức thời' },
 ] as const;
 
 export const CrisisSafeModeDrawer: React.FC<Props> = ({

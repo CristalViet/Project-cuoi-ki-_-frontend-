@@ -94,10 +94,30 @@ export interface JournalEntry {
   imageUrl?: string;
 }
 
+export interface SafetyGuidance {
+  ui_mode: 'urgent_crisis' | 'clarification_review' | 'clarification' | 'supportive_resources';
+  assessment_status: string;
+  case_id: string | null;
+  case_status: string | null;
+  alert_disclosure: string;
+  email_alert_disclosure?: string | null;
+  moderator_disclosure: string | null;
+  human_support_available: boolean;
+  crisis_resources?: { id: string; name: string; phone: string; description: string }[];
+}
+
+export interface SafetyAssessment {
+  assessment_status: string;
+  intervention_message?: string | null;
+  safety_guidance?: SafetyGuidance | null;
+}
+
 export interface TrustedContact {
   contactType?: 'phone' | 'email';
   verificationStatus?: string;
   alertSharingEnabled?: boolean;
+  isActive?: boolean;
+  isSafeContact?: boolean;
   id: string;
   name: string;
   relationship: string;
@@ -149,6 +169,7 @@ export interface ChatSessionInfo {
   updated_at: string;
 }
 export interface ChatMessage {
+  fallbackKind?: 'invalid_response' | 'connection';
   replyToMessageId?: string | null;
   clientMessageId?: string;
   delivery?: 'sending' | 'reconciling' | 'failed' | 'sent';
@@ -167,6 +188,7 @@ export interface ChatMessage {
   gateRoute?: string;
   outputVerified?: boolean;
   safetyRewritten?: boolean;
+  safetyGuidance?: SafetyGuidance;
 }
 
 export interface ExerciseItem {

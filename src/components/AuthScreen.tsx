@@ -47,15 +47,21 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (session: Aut
 export function ContactInvitationScreen() {
   const token = new URLSearchParams(window.location.search).get('token') || '';
   const { pending, busy, run: withPending } = useAsyncAction(); const [result, setResult] = useState(''); const [error, setError] = useState('');
+  const [acceptEmailAlerts, setAcceptEmailAlerts] = useState(false);
   const respond = async (accept: boolean) => {
     await withPending(accept ? 'accept' : 'decline', async () => {
     setError('');
-    try { if (accept) await apiClient.acceptContactInvitation(token); else await apiClient.declineContactInvitation(token); setResult(accept ? 'Đã xác nhận lời mời liên hệ.' : 'Đã từ chối lời mời liên hệ.'); }
+    try {
+      if (accept) await apiClient.acceptContactInvitation(token, acceptEmailAlerts);
+      else await apiClient.declineContactInvitation(token);
+      setResult(accept ? (acceptEmailAlerts ? 'Đã đồng ý làm người liên hệ và nhận email cảnh báo.' : 'Đã xác nhận lời mời liên hệ.') : 'Đã từ chối lời mời liên hệ.');
+    }
     catch (error) { setError(errorMessage(error)); }
     });
   };
   return <main className="min-h-screen bg-[#FAF7EE] p-6 flex items-center justify-center text-[#285C3D]"><section className="max-w-md w-full bg-white rounded-3xl p-6 space-y-5 border">
     <h1 className="font-bold text-xl">Lời mời làm người liên hệ tin cậy</h1><p>Xác nhận nếu bạn đồng ý làm người liên hệ của người đã gửi lời mời này.</p>
+    {token && !result && <label className="flex items-start gap-2"><input type="checkbox" checked={acceptEmailAlerts} disabled={busy} onChange={event => setAcceptEmailAlerts(event.target.checked)} />Tôi đồng ý nhận email hỏi thăm khi MindCare phát hiện người đã mời tôi có thể cần hỗ trợ khẩn cấp.</label>}
     {!token && <p role="alert">Liên kết thiếu mã xác minh.</p>}{error && <p role="alert" className="text-red-700">{error}</p>}{result ? <p role="status">{result}</p> : <div className="flex gap-4"><LoadingButton loading={pending === 'accept'} disabled={busy || !token} onClick={() => { void respond(true); }}>Đồng ý</LoadingButton><LoadingButton loading={pending === 'decline'} disabled={busy || !token} onClick={() => { void respond(false); }}>Từ chối</LoadingButton></div>}
     <a className="block underline" href="/app/">Mở MindCare</a>
   </section></main>;

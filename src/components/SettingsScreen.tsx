@@ -2,16 +2,17 @@ import { LoadingButton, LoadingIndicator } from './LoadingButton';
 import { useAsyncAction } from '../hooks/useAsyncAction';
 import React, { useEffect, useState } from 'react';
 import { CheckIn, ConsentProfile, HealthStatusDTO, JournalEntry, RiskSnapshot } from '../types';
-import { apiClient, DEFAULT_CONSENT_PROFILE, errorMessage, Preferences, SessionUser } from '../services/apiClient';
+import { apiClient, DEFAULT_CONSENT_PROFILE, errorMessage, Preferences, safetyConsentLabels, type SafetyConsent, type SafetyConsentKey, SessionUser } from '../services/apiClient';
 
 interface SettingsScreenProps {
   checkIns: CheckIn[]; journals: JournalEntry[]; consentProfile?: ConsentProfile; riskSnapshot?: RiskSnapshot;
   healthStatus?: HealthStatusDTO | null; onHealthStatusUpdate?: (status: HealthStatusDTO) => void;
   onUpdateConsent?: (next: ConsentProfile) => Promise<void> | void;
+  onJournalConsentChange?: (enabled: boolean) => void;
   onOpenCounselorTriage?: () => void; onOpenCrisisSafeMode?: () => void; onBack: () => void;
   user: SessionUser; onSignedOut: () => void;
 }
-export const SettingsScreen: React.FC<SettingsScreenProps> = ({ user, onSignedOut, consentProfile = DEFAULT_CONSENT_PROFILE, onUpdateConsent, onBack, onOpenCrisisSafeMode }) => {
+export const SettingsScreen: React.FC<SettingsScreenProps> = ({ user, onSignedOut, consentProfile = DEFAULT_CONSENT_PROFILE, onUpdateConsent, onJournalConsentChange, onBack, onOpenCrisisSafeMode }) => {
   const [profile, setProfile] = useState(user);
   const [name, setName] = useState(user.display_name);
   const [prefs, setPrefs] = useState<Preferences | null>(null);
@@ -22,11 +23,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ user, onSignedOu
   const [deleting, setDeleting] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
+  const [safetyConsent, setSafetyConsent] = useState<SafetyConsent | null>(null);
+  const [safetyError, setSafetyError] = useState('');
   useEffect(() => {
     let active = true;
     Promise.all([apiClient.getProfile(), apiClient.getPreferences()]).then(([p, preferences]) => {
       if (active) { setProfile(p); setName(p.display_name); setPrefs(preferences); }
     }).catch(error => { if (active) setError(errorMessage(error)); }).finally(() => { if (active) setLoadingPreferences(false); });
+    apiClient.getSafetyConsents().then(value => { if (active) setSafetyConsent(value); })
+      .catch(error => { if (active) setSafetyError(errorMessage(error)); });
     return () => { active = false; };
   }, []);
   const run = (key: string, action: () => Promise<unknown>, success: string) => withPending(key, async () => {
@@ -37,7 +42,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ user, onSignedOu
   const input = 'block w-full rounded-xl border border-[#DCE5D5] p-3 mt-1';
   const consentFields = [
     ['allowAiCheckinPersonalize', 'Cho phép phân tích check-in'],
-    ['allowAiJournalContext', 'Cho phép phân tích nhật ký'],
     ['allowAiChat', 'Cho phép phân tích hội thoại'],
     ['allowChatContext', 'Cho phép sử dụng ngữ cảnh để cá nhân hóa trò chuyện'],
   ] as const;
@@ -52,6 +56,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ user, onSignedOu
     </form>
     <section className={card}><h2 className="font-bold">Quyền sử dụng dữ liệu</h2><p className="text-sm">Các quyền này áp dụng cho toàn bộ loại dữ liệu. Bạn có thể thu hồi bất cứ lúc nào.</p>
       {consentFields.map(([field, label]) => <label className="flex gap-3 items-start" key={field}><input type="checkbox" disabled={busy} checked={Boolean(consentProfile[field])} onChange={event => { void run(field, async () => { await onUpdateConsent?.({ ...consentProfile, [field]: event.target.checked }); }, 'Đã cập nhật quyền sử dụng dữ liệu.'); }} />{label}{pending === field && <LoadingIndicator label="Đang cập nhật…" />}</label>)}
+    </section>
+    <section className={card}>
+      <h2 className="font-bold">Quyền an toàn và hỗ trợ</h2>
+      {safetyError && <p role="alert" className="text-red-700">{safetyError}</p>}
+      {safetyConsent ? <>
+        {Object.entries(safetyConsentLabels).map(([key, label]) => {
+          const field = key as SafetyConsentKey;
+          return <label key={field} className="flex items-start gap-3">
+            <input type="checkbox" role="switch" disabled={busy} checked={safetyConsent.flat[field]} onChange={event => {
+              const enabled = event.target.checked;
+              void run(field, async () => {
+                const updated = await apiClient.updateSafetyConsent(field, enabled);
+                setSafetyConsent(updated);
+                if (field === 'ai_journal_personalization') onJournalConsentChange?.(updated.flat[field]);
+              }, 'Đã cập nhật quyền an toàn.');
+            }} />{label}{pending === field && <LoadingIndicator label="Đang cập nhật…" />}
+          </label>;
+        })}
+        <p className="text-sm">{safetyConsent.data_shared_disclosure}</p>
+      </> : !safetyError && <LoadingIndicator label="Đang tải quyền an toàn…" />}
     </section>
     <form className={card} onSubmit={event => { event.preventDefault(); if (prefs) void run('preferences', async () => { setPrefs(await apiClient.updatePreferences({ reminder_enabled: prefs.reminder_enabled, reminder_time: prefs.reminder_time })); }, 'Đã lưu tùy chọn nhắc nhở.'); }}>
       <h2 className="font-bold">Tùy chọn nhắc nhở</h2>
@@ -72,6 +96,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ user, onSignedOu
         <LoadingButton loading={pending === 'delete-account'} disabled={busy || confirmation !== 'DELETE_MY_ACCOUNT'} className="rounded-xl bg-red-700 text-white p-3 disabled:opacity-40">Xóa vĩnh viễn</LoadingButton>
       </form>}
     </section>
-    <section className={card}><h2 className="font-bold">Hỗ trợ</h2><button onClick={onOpenCrisisSafeMode}>Mở kế hoạch an toàn & yêu cầu hỗ trợ</button><p className="text-sm">Chưa có đánh giá rủi ro L0–L4, screening PHQ/GAD hoặc SOS tự động trên máy chủ hiện tại.</p></section>
+    <section className={card}><h2 className="font-bold">Hỗ trợ</h2><button onClick={onOpenCrisisSafeMode}>Mở kế hoạch an toàn & yêu cầu hỗ trợ</button></section>
   </div>;
 };

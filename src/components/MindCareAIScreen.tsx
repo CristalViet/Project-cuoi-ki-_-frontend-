@@ -1,3 +1,4 @@
+import { SafetyGuidanceCard } from './SafetyGuidanceCard';
 import {
   ChatFeedbackControls,
   ChatPendingBanner,
@@ -1508,10 +1509,15 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
                       {msg.insightData && renderInsightCard(msg.insightData)}
                       {msg.status === 'degraded' && (
                         <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
-                          Mochi đang phản hồi ở chế độ rút gọn do kết nối tạm thời bận.
+                          {msg.fallbackKind === 'invalid_response'
+                            ? 'Mochi chưa tạo được câu trả lời phù hợp. Bạn có thể thử lại.'
+                            : msg.fallbackKind === 'connection'
+                              ? 'Kết nối đến Mochi đang gián đoạn. Bạn có thể thử lại.'
+                              : 'Mochi đang phản hồi ở chế độ rút gọn.'}
                         </p>
                       )}
-                      {msg.status === 'safety_override' && (
+                      {msg.safetyGuidance && <SafetyGuidanceCard guidance={msg.safetyGuidance} onOpenSupport={onOpenCrisisDrawer} />}
+                      {msg.status === 'safety_override' && !msg.safetyGuidance && (
                         <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
                           Mochi ưu tiên gửi thông tin hỗ trợ an toàn cho bạn.
                         </p>

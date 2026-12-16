@@ -1,4 +1,4 @@
-import type { ChatCheckinProposal, ChatFeedback, ChatSessionInfo } from '../types';
+import type { ChatCheckinProposal, ChatFeedback, ChatSessionInfo, SafetyAssessment, SafetyGuidance } from '../types';
 import type { AuditVerifyResult, CheckIn, ChatMessage, ChatStreamMetaEvent, CommunityLetterDTO, ConsentProfile, EscalationEpisodeDTO, HealthStatusDTO, JournalEntry, ModerationResponse, RiskSnapshot, SafetyPlanData, ScreeningScaleDTO, ScreeningScaleType, ScreeningSubmitResult, StatsOverviewDTO, TrustedContact, WarmSosResult } from '../types';
 
 const API_BASE = (import.meta.env?.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '');
@@ -6,7 +6,7 @@ const SESSION_KEY = 'mindcare_main_session';
 const CHAT_KEY = 'mindcare_main_chat_session';
 const CHAT_PENDING_KEY = 'mindcare_pending_chat';
 export interface PendingChat { sessionId: string; id: string; text: string; followup: boolean; createdAt: string }
-export interface ChatTurn { user_message: MainChatMessage; assistant_message: MainChatMessage; analysis_queued: boolean }
+export interface ChatTurn { user_message: MainChatMessage; assistant_message: MainChatMessage; analysis_queued: boolean; safety_guidance?: SafetyGuidance }
 export type ChatRequestState = { status: 'completed'; result: ChatTurn } | { status: 'pending' | 'stale' | 'not_found'; retry_after_seconds: number };
 export function readPendingChat(): PendingChat | null {
   try {
@@ -20,7 +20,96 @@ export function savePendingChat(turn: PendingChat | null) {
   else sessionStorage.removeItem(CHAT_PENDING_KEY);
 }
 export const AUTH_EXPIRED_EVENT = 'mindcare:auth-expired';
-export interface SessionUser { id: string; display_name: string; role: 'user' | 'support' | 'admin'; email?: string; timezone?: string }
+export interface SessionUser { id: string; display_name: string; role: 'user' | 'support' | 'safety_moderator' | 'admin'; email?: string; timezone?: string }
+export interface AdminUser extends SessionUser {
+  email: string;
+  status: 'active' | 'inactive';
+  created_at: string;
+}
+export interface AdminAnalysisRun {
+  id: string;
+  analysis_type: 'light' | 'deep';
+  status: string;
+  model_version: string;
+  pipeline_version: string;
+  created_at: string;
+  completed_at: string | null;
+}
+export interface RagIndexStatus {
+  status: string;
+  index_version: string;
+  embedding_model: string;
+  approved_documents: number;
+  built_at: string;
+}
+
+export const safetyConsentLabels = {
+  ai_journal_personalization: 'Dùng nhật ký để cá nhân hóa phản hồi AI',
+  journal_safety_analysis: 'Phân tích tín hiệu an toàn trong nhật ký',
+  cross_source_risk_analysis: 'Kết hợp các nguồn dữ liệu đã được phép để đánh giá an toàn',
+  trusted_contact_auto_alert: 'Cho phép cảnh báo SMS tự động khi đủ điều kiện',
+  trusted_contact_email_alert: 'Cho phép gửi email cảnh báo khẩn cấp cho người tin cậy',
+  human_review_disclosure: 'Chia sẻ nội dung cần thiết với điều phối viên khi họ xem xét hồ sơ',
+} as const;
+export type SafetyConsentKey = keyof typeof safetyConsentLabels;
+export interface SafetyConsent { flat: Record<SafetyConsentKey, boolean>; data_shared_disclosure: string }
+export interface SafetyContact {
+  id: string;
+  phone_verification_status: string;
+  recipient_acceptance_status: string;
+  consent_auto_alert: boolean;
+  effective_auto_alert: boolean;
+  consent_auto_email_alert?: boolean;
+  effective_auto_email_alert?: boolean;
+  is_safe_contact: boolean;
+  is_active: boolean;
+}
+export interface SafetyContacts { items: SafetyContact[]; global_auto_alert_consent: boolean; global_auto_email_alert_consent?: boolean; email_alert_available?: boolean; email_alert_repeat_per_event?: boolean; delivery_mode: string; data_shared_disclosure: string }
+export interface SafetyAlertStatus { id: string; channel?: 'SMS' | 'EMAIL'; status: string; delivery_mode: string; created_at: string }
+type StaffUser = Pick<SessionUser, 'id' | 'display_name' | 'role'>;
+export interface RiskCaseSummary {
+  id: string;
+  user_reference: string;
+  current_priority: string;
+  status: string;
+  is_overdue: boolean;
+  assigned_moderator: StaffUser | null;
+  created_at: string;
+  sms_status: string;
+  email_alert_status?: string;
+  moderator_notification_status: string;
+}
+export interface RiskCasePage {
+  items: RiskCaseSummary[];
+  page: number;
+  limit: number;
+  total: number;
+  metrics: Record<string, number | string>;
+  available_moderators: StaffUser[];
+}
+export interface RiskCaseDetail extends RiskCaseSummary {
+  viewer_permissions: Record<'can_view_sensitive_evidence' | 'can_acknowledge' | 'can_assign' | 'can_update_notes' | 'can_resolve' | 'can_reopen', boolean>;
+  evidence_redacted_reason: string | null;
+  minimal_evidence: { evidence_id: string; source_type: string; minimal_excerpt: string }[];
+  assessment_history: { id: string; source_type: string; final_route: string; assessment_status: string; created_at: string }[];
+  notification_history: {
+    id: string; channel: string; status: string; delivery_mode: string; attempt_count: number; created_at: string;
+    provider_name?: string | null; provider_message_id?: string | null; provider_status?: string | null;
+    masked_recipient?: string | null; last_attempted_at?: string | null; delivered_at?: string | null;
+    last_error_code?: string | null;
+  }[];
+  action_timeline: {
+    id: string; actor_name: string; action_type: string; created_at: string;
+    details: { resolution_code?: string; previous_resolution_code?: string };
+    previous_resolution_note?: string;
+  }[];
+  moderator_notes: string;
+  support_actions: { action: string; recorded_at: string }[];
+  resolved_at: string | null;
+  resolution_code: string | null;
+  resolution_note: string;
+}
+type RiskCaseUpdate = { status?: 'ACKNOWLEDGED' | 'IN_PROGRESS' | 'FOLLOW_UP'; moderator_note?: string; support_action?: string };
 export interface AuthSession { access_token: string; expiresAt: number; user: SessionUser }
 export interface Preferences { reminder_enabled: boolean; reminder_time: string | null; timezone: string }
 export interface MainAlert { id: string; status: string; severity: string; trigger_type: string; created_at: string; reason?: string; assigned?: boolean; sent_count?: number }
@@ -48,16 +137,17 @@ export interface AIReport {
     recommendations: (string | { type: string; text: string })[];
   };
 }
-interface Page<T> { items: T[]; page: number; limit: number; total: number }
+export interface Page<T> { items: T[]; page: number; limit: number; total: number }
 interface MainCheckIn { id: string; checkin_date: string; mood_level: number | null; stress_level: number | null; sleep_hours: number | null; note: string; recorded_at: string; mood_label?: string; stress_label?: string; sleep_quality?: CheckIn['sleepQuality'] | ''; emotions?: string[]; allow_ai_personalize?: boolean }
 interface MainJournal { checkin_date?: string; checkin_id?: string | null; id: string; content: string; experienced_at: string; created_at: string; title?: string; tag?: string; emotions?: string[]; mood_score?: number | null; image_data?: string | null; allow_ai_ref?: boolean; ai_estimate_label?: string; ai_estimate_score?: number | null; ai_estimate_model?: string; analysis_status?: string }
-interface MainContact { id: string; display_name: string; relationship: string; contact_type: 'phone' | 'email'; contact_value: string; verification_status: string; alert_sharing_enabled: boolean }
-interface MainChatMessage { id: string; role: 'user' | 'assistant'; content: string; created_at: string; reply_to_message_id?: string | null; metadata?: { status?: string; stage?: string; strategy?: string; client_message_id?: string; extracted_checkin_proposal?: ChatCheckinProposal; proposal_status?: ChatMessage['proposalStatus']; feedback?: ChatFeedback } }
+interface MainContact { id: string; display_name: string; relationship: string; contact_type: 'phone' | 'email'; contact_value: string; verification_status: string; alert_sharing_enabled: boolean; is_active?: boolean; is_safe_contact?: boolean }
+interface MainChatMessage { id: string; role: 'user' | 'assistant'; content: string; created_at: string; reply_to_message_id?: string | null; safety_guidance?: SafetyGuidance; metadata?: { status?: string; fallback_kind?: ChatMessage['fallbackKind']; stage?: string; strategy?: string; client_message_id?: string; extracted_checkin_proposal?: ChatCheckinProposal; proposal_status?: ChatMessage['proposalStatus']; feedback?: ChatFeedback } }
 export interface CommunityPost {
   id: string; alias: string; title: string; content: string; topic: string; replies_allowed: boolean;
   reply_count: number; status: 'published' | 'hidden'; content_warning: string | null; is_own: boolean; created_at: string; updated_at: string;
 }
 export interface CommunityReply { id: string; post_id: string; alias: string; content: string; status: 'published' | 'hidden'; is_own: boolean; created_at: string }
+export interface CommunityInboxReply extends CommunityReply { post: CommunityPost }
 export type CommunityPostInput = Pick<CommunityPost, 'title' | 'content' | 'topic' | 'replies_allowed'>;
 export interface CommunityReport { id: string; reason: string; status: 'open' | 'resolved'; target_type: 'post' | 'reply'; target_id: string; post_id: string; content: string; target_status: 'published' | 'hidden'; created_at: string }
 export function mapCommunityLetter(row: CommunityPost): CommunityLetterDTO {
@@ -83,6 +173,8 @@ const ERRORS: Record<string, string> = {
   INVALID_CREDENTIALS: 'Email hoặc mật khẩu không đúng.', EMAIL_ALREADY_EXISTS: 'Email này đã có tài khoản.',
   PASSWORD_POLICY_FAILED: 'Mật khẩu chưa đạt yêu cầu. Hãy dùng mật khẩu dài và khó đoán hơn.',
   UNAUTHENTICATED: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', ROLE_FORBIDDEN: 'Tài khoản không có quyền thực hiện thao tác này.',
+  CANNOT_REMOVE_LAST_ADMIN: 'Không thể gỡ quyền hoặc vô hiệu hóa tài khoản quản trị cuối cùng hay tài khoản đang đăng nhập.',
+  RAG_INDEX_UNAVAILABLE: 'Chỉ mục tài liệu chưa sẵn sàng.',
   ACCOUNT_INACTIVE: 'Tài khoản hiện không hoạt động.', ENCRYPTION_UNAVAILABLE: 'Backend chưa cấu hình khóa mã hóa dữ liệu.',
   DECRYPTION_FAILED: 'Backend không giải mã được dữ liệu. Vui lòng kiểm tra khóa mã hóa.',
   JOB_QUEUE_UNAVAILABLE: 'Backend chưa có hàng đợi xử lý cho chức năng này.', MAIL_PROVIDER_UNAVAILABLE: 'Backend chưa cấu hình dịch vụ gửi email.',
@@ -178,14 +270,16 @@ function mapContact(row: MainContact): TrustedContact {
   return { id: row.id, name: row.display_name, relationship: row.relationship, phone: row.contact_value, contactType: row.contact_type,
     avatarLetter: row.display_name.charAt(0).toUpperCase(), status: row.verification_status === 'verified' ? 'confirmed' : 'pending',
     verificationStatus: row.verification_status, alertSharingEnabled: row.alert_sharing_enabled,
+    isActive: row.is_active ?? true, isSafeContact: row.is_safe_contact ?? true,
     permissionScope: row.alert_sharing_enabled ? 'Cho phép chia sẻ cảnh báo sau khi được xem xét.' : 'Chưa cấp quyền chia sẻ cảnh báo.',
     onlyOnSos: true, shareLocation: false, allowAutoCrisisSos: false, neverShareJournal: true };
 }
 export function mapChatMessage(row: MainChatMessage): ChatMessage {
   return { id: row.id, sender: row.role, text: row.content, time: dateParts(row.created_at).time,
-    status: row.metadata?.status, clientMessageId: row.metadata?.client_message_id, delivery: 'sent', replyToMessageId: row.reply_to_message_id,
+    status: row.metadata?.status, fallbackKind: row.metadata?.fallback_kind,
+    clientMessageId: row.metadata?.client_message_id, delivery: 'sent', replyToMessageId: row.reply_to_message_id,
     proposal: row.metadata?.extracted_checkin_proposal, proposalStatus: row.metadata?.proposal_status,
-    feedback: row.metadata?.feedback };
+    feedback: row.metadata?.feedback, safetyGuidance: row.safety_guidance };
 }
 export const DEFAULT_CONSENT_PROFILE: ConsentProfile = { allowAiCheckinPersonalize: false, allowAiJournalContext: false, allowAiChat: false, allowChatContext: false, allowAutoCrisisSos: false, shareCoarseLocationOnSos: false, sosFeatureEnabled: false };
 // This is an unavailable presentation state, not a safety assessment.
@@ -231,6 +325,11 @@ export const apiClient = {
     return this.getConsent();
   },
   getCommunityPosts: (mine = false, topic = '', page = 1) => request<Page<CommunityPost>>(`/community/posts?mine=${mine}&topic=${encodeURIComponent(topic)}&page=${page}&limit=20`),
+  getCommunityLettersPage: async (mine = false, page = 1): Promise<Page<CommunityLetterDTO>> => {
+    const result = await apiClient.getCommunityPosts(mine, '', page);
+    return { ...result, items: result.items.map(mapCommunityLetter) };
+  },
+  getCommunityInbox: (page = 1) => request<Page<CommunityInboxReply>>(`/community/inbox?page=${page}&limit=20`),
   createCommunityPost: (fields: CommunityPostInput) => request<CommunityPost>('/community/posts', json('POST', fields)),
   updateCommunityPost: (id: string, fields: Partial<CommunityPostInput>) => request<CommunityPost>(`/community/posts/${id}`, json('PATCH', fields)),
   deleteCommunityPost: (id: string) => request<void>(`/community/posts/${id}`, { method: 'DELETE' }),
@@ -253,12 +352,12 @@ export const apiClient = {
   getPendingInputReviews: () => request<{ items: InputReview[] }>('/me/input-reviews'),
   answerInputReview: (runId: string, action: 'answer' | 'skip', answer?: string) =>
     request<InputReview>(`/me/analysis-runs/${runId}/clarification`, json('POST', { action, ...(action === 'answer' ? { answer } : {}) })),
-  async createCheckIn(item: CheckIn): Promise<{ checkIn: CheckIn; riskSnapshot: RiskSnapshot; lightAnalysis?: InputReview }> {
+  async createCheckIn(item: CheckIn) {
     const fields = { stress_level: item.stress, mood_level: item.mood, sleep_hours: item.sleepHours, note: item.note, mood_label: item.moodLabel, stress_label: item.stressLabel, sleep_quality: item.sleepQuality, emotions: item.emotions, allow_ai_personalize: item.allowAiPersonalize };
     const row = /^[0-9a-f]{8}-/i.test(item.id)
-      ? await request<MainCheckIn & { light_analysis?: InputReview }>(`/me/checkins/${item.id}`, json('PATCH', fields))
-      : await request<MainCheckIn & { light_analysis?: InputReview }>('/me/checkins', json('POST', { ...fields, checkin_date: item.date }));
-    return { checkIn: mapCheckIn(row), riskSnapshot: DEFAULT_RISK_SNAPSHOT, lightAnalysis: row.light_analysis };
+      ? await request<MainCheckIn & { light_analysis?: InputReview; safety_assessment?: SafetyAssessment }>(`/me/checkins/${item.id}`, json('PATCH', fields))
+      : await request<MainCheckIn & { light_analysis?: InputReview; safety_assessment?: SafetyAssessment }>('/me/checkins', json('POST', { ...fields, checkin_date: item.date }));
+    return { checkIn: mapCheckIn(row), riskSnapshot: DEFAULT_RISK_SNAPSHOT, lightAnalysis: row.light_analysis, safetyAssessment: row.safety_assessment };
   },
   async getJournals(): Promise<JournalEntry[]> {
     const rows = await allPages<{ id: string }>('/me/journals'); const result: JournalEntry[] = [];
@@ -266,13 +365,13 @@ export const apiClient = {
     for (let index = 0; index < rows.length; index += 5) result.push(...await Promise.all(rows.slice(index, index + 5).map(row => request<MainJournal>(`/me/journals/${row.id}`).then(mapJournal))));
     return result;
   },
-  async createJournal(item: JournalEntry): Promise<{ journal: JournalEntry; riskSnapshot: RiskSnapshot; lightAnalysis?: InputReview }> {
-    const row = await request<MainJournal & { light_analysis?: InputReview }>('/me/journals', json('POST', { ...journalFields(item), experienced_at: new Date(item.createdAt).toISOString() }));
-    return { journal: mapJournal(row), riskSnapshot: DEFAULT_RISK_SNAPSHOT, lightAnalysis: row.light_analysis };
+  async createJournal(item: JournalEntry) {
+    const row = await request<MainJournal & { light_analysis?: InputReview; safety_assessment?: SafetyAssessment }>('/me/journals', json('POST', { ...journalFields(item), experienced_at: new Date(item.createdAt).toISOString() }));
+    return { journal: mapJournal(row), riskSnapshot: DEFAULT_RISK_SNAPSHOT, lightAnalysis: row.light_analysis, safetyAssessment: row.safety_assessment };
   },
-  async updateJournal(id: string, item: JournalEntry): Promise<{ journal: JournalEntry; riskSnapshot: RiskSnapshot; lightAnalysis?: InputReview }> {
-    const row = await request<MainJournal & { light_analysis?: InputReview }>(`/me/journals/${id}`, json('PATCH', journalFields(item)));
-    return { journal: mapJournal(row), riskSnapshot: DEFAULT_RISK_SNAPSHOT, lightAnalysis: row.light_analysis };
+  async updateJournal(id: string, item: JournalEntry) {
+    const row = await request<MainJournal & { light_analysis?: InputReview; safety_assessment?: SafetyAssessment }>(`/me/journals/${id}`, json('PATCH', journalFields(item)));
+    return { journal: mapJournal(row), riskSnapshot: DEFAULT_RISK_SNAPSHOT, lightAnalysis: row.light_analysis, safetyAssessment: row.safety_assessment };
   },
   async deleteJournal(id: string) { await request(`/me/journals/${id}`, { method: 'DELETE' }); return { deleted: true }; },
   getJournalPrompts: () => request<{ items: { id: string; text: string }[] }>('/me/journal-prompts'),
@@ -292,9 +391,30 @@ export const apiClient = {
     return (await this.getContacts()).find(contact => contact.id === id)!;
   },
   async deleteContact(id: string) { await request(`/me/trusted-contacts/${id}`, { method: 'DELETE' }); return { deleted: true }; },
-  acceptContactInvitation: (token: string) => request<void>('/trusted-contact-invitations/accept', json('POST', { token }), false),
+  acceptContactInvitation: (token: string, acceptEmailAlerts = false) => request<void>('/trusted-contact-invitations/accept', json('POST', { token, ...(acceptEmailAlerts && { accept_email_alerts: true }) }), false),
   declineContactInvitation: (token: string) => request<void>('/trusted-contact-invitations/decline', json('POST', { token }), false),
   requestContactVerification: (id: string) => request<{ verification_request_status: string }>(`/me/trusted-contacts/${id}/verification-request`, json('POST', {})),
+  getSafetyConsents: () => request<SafetyConsent>('/safety/consent'),
+  updateSafetyConsent: (key: SafetyConsentKey, enabled: boolean) => request<SafetyConsent>('/safety/consent', json('PATCH', { [key]: enabled })),
+  getSafetyContacts: () => request<SafetyContacts>('/safety/trusted-contacts'),
+  getTrustedContactAlertStatuses: async () => (await request<{ trusted_contact_alerts: SafetyAlertStatus[] }>('/safety/notifications')).trusted_contact_alerts,
+  sendPhoneOtp: (id: string) => request<{ delivery_mode: string; sandbox_otp_preview?: string; expires_in_seconds: number }>(`/safety/trusted-contacts/${id}/verify`, json('POST', { action: 'send_otp' })),
+  confirmPhoneOtp: (id: string, otp: string, accepted: boolean) => request<SafetyContact>(`/safety/trusted-contacts/${id}/verify`, json('POST', { action: 'confirm_otp', otp_code: otp, recipient_accepted: accepted })),
+  setContactAutoAlert: (id: string, enabled: boolean) => request<SafetyContact>(`/safety/trusted-contacts/${id}`, json('PATCH', { consent_auto_alert: enabled })),
+  setContactEmailAlert: (id: string, enabled: boolean) => request<SafetyContact>(`/safety/trusted-contacts/${id}`, json('PATCH', { consent_auto_email_alert: enabled })),
+  reportUnsafeContact: (id: string) => request<SafetyContact>(`/safety/trusted-contacts/${id}/report-unsafe`, json('POST', {})),
+  getRiskCases: (filters: URLSearchParams) => request<RiskCasePage>(`/admin/risk-cases?${filters}`),
+  getAdminUsers: (query: string) => request<Page<AdminUser>>(`/admin/users?${query}`),
+  updateAdminUser: (id: string, changes: Pick<AdminUser, 'role' | 'status'>) =>
+    request<Pick<AdminUser, 'id' | 'role' | 'status'>>(`/admin/users/${id}`, json('PATCH', changes)),
+  getAdminAnalysisRuns: (query: string) => request<Page<AdminAnalysisRun>>(`/admin/analysis-runs?${query}`),
+  getRagIndexStatus: () => request<RagIndexStatus>('/admin/rag-index/status'),
+  getRiskCase: (id: string) => request<RiskCaseDetail>(`/admin/risk-cases/${id}`),
+  acknowledgeRiskCase: (id: string) => request<RiskCaseDetail>(`/admin/risk-cases/${id}/acknowledge`, json('POST', {})),
+  assignRiskCase: (id: string, moderatorId: string) => request<RiskCaseDetail>(`/admin/risk-cases/${id}/assign`, json('POST', { moderator_id: moderatorId })),
+  updateRiskCase: (id: string, patch: RiskCaseUpdate) => request<RiskCaseDetail>(`/admin/risk-cases/${id}`, json('PATCH', patch)),
+  resolveRiskCase: (id: string, code: string, note: string) => request<RiskCaseDetail>(`/admin/risk-cases/${id}/resolve`, json('POST', { resolution_code: code, resolution_note: note })),
+  reopenRiskCase: (id: string) => request<RiskCaseDetail>(`/admin/risk-cases/${id}/reopen`, json('POST', {})),
   async setContactSharing(id: string, enabled: boolean) { await this.setConsent(`share_alert_contact:${id}`, enabled); },
   async getSafetyPlan(): Promise<SafetyPlanData> {
     const row = await request<{ coping_steps: { order: number; title: string }[]; personal_notes: string; updated_at: string } | null>('/me/safety-plan');

@@ -49,6 +49,10 @@ import { DesktopSidebar } from './components/DesktopSidebar';
 import { PwaUpdatePrompt } from './components/PwaUpdatePrompt';
 import { CrisisSafeModeDrawer } from './components/CrisisSafeModeDrawer';
 import { CounselorTriageDrawer } from './components/CounselorTriageDrawer';
+import { RiskManagementDashboard } from './components/RiskManagementDashboard';
+import { AdminWorkspace } from './components/AdminWorkspace';
+import { SafetyGuidanceCard } from './components/SafetyGuidanceCard';
+import type { SafetyAssessment } from './types';
 
 export default function App() {
   return <ToastProvider><AuthenticatedApp /></ToastProvider>;
@@ -82,6 +86,7 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
   const [checkIns, setCheckIns] = useState<CheckIn[]>([]);
   const [journals, setJournals] = useState<JournalEntry[]>([]);
   const [contacts, setContacts] = useState<TrustedContact[]>([]);
+  const safeContacts = contacts.filter(contact => contact.isActive !== false && contact.isSafeContact !== false);
   const [habits, setHabits] = useState<DailyHabit[]>([]);
   const [riskSnapshot, setRiskSnapshot] = useState<RiskSnapshot>(DEFAULT_RISK_SNAPSHOT);
   const [consentProfile, setConsentProfile] = useState<ConsentProfile>(DEFAULT_CONSENT_PROFILE);
@@ -106,6 +111,8 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
     ]);
   };
   const [counselorDrawerOpen, setCounselorDrawerOpen] = useState(false);
+  const [recordSafety, setRecordSafety] = useState<SafetyAssessment | null>(null);
+  const [legacyStaffQueue, setLegacyStaffQueue] = useState(false);
   const [activeScreeningPrompt, setActiveScreeningPrompt] =
     useState<AdaptiveScreeningPrompt | null>(null);
   const [healthStatus, setHealthStatus] = useState<HealthStatusDTO>({
@@ -202,8 +209,10 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
   const handleSaveCheckIn = async (draft: CheckIn) => {
     const existing = checkIns.find(item => item.date === draft.date);
     const result = await apiClient.createCheckIn({ ...draft, id: existing?.id || draft.id });
-    checkinSafety.current = result.lightAnalysis?.decision === 'SAFETY';
-    applyInputReview(result.lightAnalysis);
+    checkinSafety.current = result.lightAnalysis?.decision === 'SAFETY'
+      || result.safetyAssessment?.safety_guidance?.ui_mode === 'urgent_crisis';
+    setRecordSafety(result.safetyAssessment?.safety_guidance ? result.safetyAssessment : null);
+    if (result.safetyAssessment?.safety_guidance?.ui_mode !== 'urgent_crisis') applyInputReview(result.lightAnalysis);
     setCheckIns(previous => [result.checkIn, ...previous.filter(item => item.id !== result.checkIn.id)].sort((a, b) => b.date.localeCompare(a.date)));
     setJournals(previous => previous.map(entry => entry.checkinDate === result.checkIn.date ? { ...entry, moodScore: result.checkIn.mood, tag: result.checkIn.moodLabel, emotions: result.checkIn.emotions, checkinId: result.checkIn.id } : entry));
   };
@@ -224,12 +233,14 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
     try {
       if (editingJournal) {
         const result = await apiClient.updateJournal(editingJournal.id, { ...editingJournal, ...draft });
-        applyInputReview(result.lightAnalysis);
+        setRecordSafety(result.safetyAssessment?.safety_guidance || result.safetyAssessment?.assessment_status === 'ERROR' ? result.safetyAssessment : null);
+        if (result.safetyAssessment?.safety_guidance?.ui_mode !== 'urgent_crisis') applyInputReview(result.lightAnalysis);
         setJournals(previous => previous.map(item => item.id === editingJournal.id ? result.journal : item));
       } else {
         const now = new Date();
         const result = await apiClient.createJournal({ ...draft, id: '', content: draft.content || '', createdAt: now.getTime() } as JournalEntry);
-        applyInputReview(result.lightAnalysis);
+        setRecordSafety(result.safetyAssessment?.safety_guidance || result.safetyAssessment?.assessment_status === 'ERROR' ? result.safetyAssessment : null);
+        if (result.safetyAssessment?.safety_guidance?.ui_mode !== 'urgent_crisis') applyInputReview(result.lightAnalysis);
         setJournals(previous => [result.journal, ...previous]);
       }
       setEditingJournal(null); setSubScreen(null); setActiveTab('journal');
@@ -335,7 +346,14 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
     subScreen === 'add_contact' ||
     (activeTab === 'ai' && isAiChatActive);
 
-  if (user.role !== 'user') return <><LoadingButton loading={logoutAction.busy} className="fixed top-3 right-16 z-[100] rounded-xl bg-white p-2" onClick={() => { void logoutAction.run('logout', async () => { await apiClient.logout().catch(() => undefined); onSignedOut(); }); }}>Đăng xuất</LoadingButton><CounselorTriageDrawer user={user} isOpen onClose={onSignedOut} /></>;
+  const signOutStaff = () => {
+    void logoutAction.run('logout', async () => { await apiClient.logout().catch(() => undefined); onSignedOut(); });
+  };
+  if (user.role === 'admin') return <AdminWorkspace user={user} onSignOut={signOutStaff} signingOut={logoutAction.busy} />;
+  if (user.role !== 'user') return <>
+    <RiskManagementDashboard onOpenLegacy={user.role === 'safety_moderator' ? undefined : () => setLegacyStaffQueue(true)} onSignOut={signOutStaff} signingOut={logoutAction.busy} />
+    {legacyStaffQueue && <CounselorTriageDrawer user={user} isOpen onClose={() => setLegacyStaffQueue(false)} />}
+  </>;
 
   return (
     <div className="min-h-[100dvh] bg-[var(--color-background)] flex justify-center items-start text-text-primary selection:bg-surface-mint selection:text-primary md:justify-start md:w-full">
@@ -413,7 +431,7 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
             onBack={returnToHomeFeed}
           />
         ) : subScreen === 'sharing' ? (
-          <SharingFlowScreen initialRoute={sharingEntryRoute} contacts={contacts} onBackHome={returnToHomeFeed} />
+          <SharingFlowScreen initialRoute={sharingEntryRoute} contacts={safeContacts} onBackHome={returnToHomeFeed} />
         ) : subScreen === 'journal_gallery' ? (
           <JournalGalleryScreen
             photos={galleryPhotos}
@@ -488,6 +506,10 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
           />
         ) : subScreen === 'contacts' ? (
           <TrustedContactsScreen
+            onRefreshContacts={async () => setContacts(await apiClient.getContacts())}
+            onContactReported={id => setContacts(previous => previous.map(contact => contact.id === id
+              ? { ...contact, isActive: false, isSafeContact: false, alertSharingEnabled: false }
+              : contact))}
             contacts={contacts}
             consentProfile={consentProfile}
             onUpdateConsent={handleUpdateConsent}
@@ -503,6 +525,7 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
           />
         ) : subScreen === 'settings' ? (
           <SettingsScreen
+            onJournalConsentChange={enabled => setConsentProfile(previous => ({ ...previous, allowAiJournalContext: enabled }))}
             checkIns={checkIns}
             journals={journals}
             consentProfile={consentProfile}
@@ -698,6 +721,11 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
         )}
       </main>
 
+      {recordSafety && <div className="fixed inset-x-4 bottom-24 z-[45] mx-auto max-w-lg shadow-lg">
+        {recordSafety.safety_guidance ? <SafetyGuidanceCard guidance={recordSafety.safety_guidance} message={recordSafety.intervention_message}
+          onOpenSupport={() => { setRecordSafety(null); setCrisisDrawerOpen(true); }} onDismiss={() => setRecordSafety(null)} /> :
+          <div role="status" className="rounded-2xl bg-white p-4 text-sm">Đã lưu nhật ký. Phân tích an toàn chưa hoàn tất. <button type="button" className="underline" onClick={() => setRecordSafety(null)}>Đóng</button></div>}
+      </div>}
       {/* Main safety plan and pending support request */}
       {!crisisDrawerOpen && inputReviews[0] && <InputReviewModal key={inputReviews[0].run_id} review={inputReviews[0]} onResolved={result => {
         setInputReviews(previous => previous.slice(1));
@@ -706,7 +734,7 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
       <CrisisSafeModeDrawer
         isOpen={crisisDrawerOpen}
         riskSnapshot={riskSnapshot}
-        contacts={contacts}
+        contacts={safeContacts}
         consentProfile={consentProfile}
         onClose={() => setCrisisDrawerOpen(false)}
         onOpenBreathing={() => setSubScreen('breathing')}

@@ -22,7 +22,7 @@ export const AddContactScreen: React.FC<Props> = ({ onSaveContact, onBack }) => 
     <label className="block">Mối quan hệ<input required maxLength={64} className="block w-full rounded-xl border p-3" value={relationship} onChange={event => setRelationship(event.target.value)} /></label>
     <label className="block">Loại liên hệ<select className="block w-full rounded-xl border p-3" value={kind} onChange={event => { setKind(event.target.value as 'email' | 'phone'); setValue(''); }}><option value="email">Email</option><option value="phone">Số điện thoại</option></select></label>
     <label className="block">{kind === 'email' ? 'Email' : 'Số điện thoại'}<input type={kind === 'email' ? 'email' : 'tel'} required className="block w-full rounded-xl border p-3" value={value} onChange={event => setValue(event.target.value)} /></label>
-    <p className="text-sm">Liên hệ được lưu ở trạng thái chờ xác minh. Xác minh qua email cần dịch vụ gửi thư; xác minh số điện thoại chưa được hỗ trợ.</p>
+    <p className="text-sm">Sau khi lưu, bạn có thể yêu cầu gửi mã xác minh qua SMS hoặc lời mời qua email từ danh sách liên hệ.</p>
     <LoadingButton loading={busy} disabled={busy} className="rounded-xl bg-[#1F5C43] p-3 text-white disabled:opacity-50">Lưu liên hệ</LoadingButton>
   </form>;
 };
