@@ -351,7 +351,7 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
   };
   if (user.role === 'admin') return <AdminWorkspace user={user} onSignOut={signOutStaff} signingOut={logoutAction.busy} />;
   if (user.role !== 'user') return <>
-    <RiskManagementDashboard onOpenLegacy={user.role === 'safety_moderator' ? undefined : () => setLegacyStaffQueue(true)} onSignOut={signOutStaff} signingOut={logoutAction.busy} />
+    <RiskManagementDashboard user={user} onOpenLegacy={user.role === 'safety_moderator' ? undefined : () => setLegacyStaffQueue(true)} onSignOut={signOutStaff} signingOut={logoutAction.busy} />
     {legacyStaffQueue && <CounselorTriageDrawer user={user} isOpen onClose={() => setLegacyStaffQueue(false)} />}
   </>;
 
