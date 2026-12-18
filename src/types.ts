@@ -9,6 +9,8 @@ export type SubScreen =
   | 'contacts'
   | 'add_contact'
   | 'settings'
+  | 'call_poc'
+  | 'consultation'
   | 'onboarding'
   | 'streak_details'
   | 'exercise_details'

@@ -14,43 +14,11 @@ interface DesktopSidebarProps {
   onToggleCollapse: () => void;
   onSelectTab: (tab: MainTab) => void;
   onOpenSubScreen: (sub: SubScreen) => void;
+  onOpenConsultation?: () => void;
   onQuickAdd: () => void;
   onOpenCrisisDrawer?: () => void;
   onOpenCounselorTriage?: () => void;
 }
-
-const SIDEBAR_TIER_STYLE: Record<RiskTier, { badgeCls: string; dotCls: string; label: string; shortLabel: string }> = {
-  L0: {
-    badgeCls: 'bg-[#E7F1DF] text-[#1F5C43] border-[#C8DEC1]',
-    dotCls: 'bg-[#10B981]',
-    label: 'An toàn',
-    shortLabel: 'Ổn định',
-  },
-  L1: {
-    badgeCls: 'bg-[#E7F1DF] text-[#1F5C43] border-[#C8DEC1]',
-    dotCls: 'bg-[#10B981]',
-    label: 'Đồng hành',
-    shortLabel: 'Đồng hành',
-  },
-  L2: {
-    badgeCls: 'bg-[#FFF8EF] text-[#A7683F] border-[#EBD4B9]',
-    dotCls: 'bg-[#E78A45]',
-    label: 'Lưu tâm nhẹ',
-    shortLabel: 'Lưu tâm',
-  },
-  L3: {
-    badgeCls: 'bg-[#FFF0E1] text-[#9E472A] border-[#ECC5A8]',
-    dotCls: 'bg-[#E26D4D]',
-    label: 'Hỗ trợ ưu tiên',
-    shortLabel: 'Ưu tiên',
-  },
-  L4: {
-    badgeCls: 'bg-[#FFE7DC] text-[#9E3B1E] border-[#EAB59E]',
-    dotCls: 'bg-[#D94E28]',
-    label: 'Phao An Toàn',
-    shortLabel: 'An toàn',
-  },
-};
 
 export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   activeTab,
@@ -58,15 +26,11 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   subScreen,
   currentStreak,
   collapsed,
-  currentRiskTier = 'L0',
-  riskAvailable = true,
-  healthStatus,
   onToggleCollapse,
   onSelectTab,
   onOpenSubScreen,
+  onOpenConsultation,
   onQuickAdd,
-  onOpenCrisisDrawer,
-  onOpenCounselorTriage,
 }) => {
   const isTabActive = (tab: MainTab) =>
     activeTab === tab &&
@@ -120,6 +84,16 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
       onClick: () => onOpenSubScreen('sharing'),
     },
   ];
+
+  if (onOpenConsultation) {
+    primaryItems.push({
+      id: 'consultation',
+      label: 'Kết nối chuyên gia',
+      icon: 'video_call',
+      active: subScreen === 'consultation',
+      onClick: onOpenConsultation,
+    });
+  }
 
   const spaceItems: {
     id: SubScreen;
@@ -218,6 +192,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             key={item.id}
             onClick={item.onClick}
             type="button"
+            aria-label={item.label}
             title={collapsed ? item.label : undefined}
             aria-current={item.active ? 'page' : undefined}
             className={`group flex w-full items-center gap-3 rounded-2xl transition whitespace-nowrap ${
@@ -229,6 +204,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             }`}
           >
             <span
+              aria-hidden="true"
               className={`material-symbols-outlined text-[21px] shrink-0 ${
                 item.active ? 'filled text-[var(--color-primary)]' : ''
               }`}
@@ -276,107 +252,6 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             </button>
           );
         })}
-
-        {/* AI Safety & Protection Section */}
-        <div className="my-3 h-px bg-[var(--color-border)]/70" />
-
-        {!collapsed ? (
-          <div className="space-y-1.5 pt-0.5">
-            <p className="px-2.5 pb-0.5 text-[10.5px] font-bold uppercase tracking-wider text-[var(--color-text-secondary)]/80">
-              Bảo vệ &amp; An toàn AI
-            </p>
-
-            {/* Compact Engine & Tier Status Card */}
-            <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-warm)] px-3 py-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className={`h-2 w-2 rounded-full shrink-0 ${
-                    healthStatus?.online ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
-                  }`}
-                />
-                <span className="truncate text-[11.5px] font-semibold text-[var(--color-text-primary)]">
-                  {healthStatus?.online
-                    ? 'Máy chủ đã kết nối'
-                    : 'Chưa kết nối'}
-                </span>
-              </div>
-              <span
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-bold shrink-0 ${SIDEBAR_TIER_STYLE[currentRiskTier].badgeCls}`}
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${SIDEBAR_TIER_STYLE[currentRiskTier].dotCls}`} />
-                {riskAvailable ? SIDEBAR_TIER_STYLE[currentRiskTier].label : 'Chưa đánh giá'}
-              </span>
-            </div>
-
-            {onOpenCrisisDrawer && (
-              <button
-                onClick={onOpenCrisisDrawer}
-                type="button"
-                className="flex w-full items-center gap-2.5 rounded-2xl border border-[#F2D5B8] bg-[#FFF0E1] px-3 py-2.5 text-left text-[#A7683F] transition hover:bg-[#FFE6CE] active:scale-[0.99] cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[20px] text-[#E78A45] shrink-0">
-                  health_and_safety
-                </span>
-                <span className="truncate text-[12.5px] font-bold">
-                  Kế hoạch an toàn & Hỗ trợ
-                </span>
-              </button>
-            )}
-
-            {onOpenCounselorTriage && (
-              <button
-                onClick={onOpenCounselorTriage}
-                type="button"
-                className="flex w-full items-center gap-2.5 rounded-2xl border border-[var(--color-border)] bg-white/85 px-3 py-2 text-left text-[var(--color-primary)] transition hover:bg-[var(--color-surface-mint)]/65 active:scale-[0.99] cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[19px] text-[var(--color-primary)] shrink-0">
-                  clinical_notes
-                </span>
-                <span className="truncate text-[12.5px] font-semibold">
-                  Kết nối Chuyên gia
-                </span>
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-1.5 pt-0.5 flex flex-col items-center">
-            <div
-              title={`${healthStatus?.online ? 'Máy chủ đã kết nối' : 'Chưa kết nối'} · ${riskAvailable ? SIDEBAR_TIER_STYLE[currentRiskTier].label : 'Chưa đánh giá'}`}
-              className={`flex h-7 px-2 items-center justify-center gap-1 rounded-full border text-[10px] font-bold ${SIDEBAR_TIER_STYLE[currentRiskTier].badgeCls}`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  healthStatus?.online ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
-                }`}
-              />
-              <span>{riskAvailable ? SIDEBAR_TIER_STYLE[currentRiskTier].shortLabel : 'Mới'}</span>
-            </div>
-
-            {onOpenCrisisDrawer && (
-              <button
-                onClick={onOpenCrisisDrawer}
-                type="button"
-                title="Kế hoạch an toàn & Hỗ trợ"
-                aria-label="Kế hoạch an toàn & Hỗ trợ"
-                className="flex h-11 w-full items-center justify-center rounded-2xl border border-[#F2D5B8] bg-[#FFF0E1] text-[#E78A45] transition hover:bg-[#FFE6CE] cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[20px]">health_and_safety</span>
-              </button>
-            )}
-
-            {onOpenCounselorTriage && (
-              <button
-                onClick={onOpenCounselorTriage}
-                type="button"
-                title="Kết nối Chuyên gia"
-                aria-label="Kết nối Chuyên gia"
-                className="flex h-11 w-full items-center justify-center rounded-2xl border border-[var(--color-border)] bg-white/85 text-[var(--color-primary)] transition hover:bg-[var(--color-surface-mint)]/65 cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[20px]">clinical_notes</span>
-              </button>
-            )}
-          </div>
-        )}
       </nav>
 
       {/* Bottom Settings & Profile */}

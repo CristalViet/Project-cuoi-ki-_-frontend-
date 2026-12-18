@@ -173,6 +173,21 @@ const ERRORS: Record<string, string> = {
   INVALID_CREDENTIALS: 'Email hoặc mật khẩu không đúng.', EMAIL_ALREADY_EXISTS: 'Email này đã có tài khoản.',
   PASSWORD_POLICY_FAILED: 'Mật khẩu chưa đạt yêu cầu. Hãy dùng mật khẩu dài và khó đoán hơn.',
   UNAUTHENTICATED: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', ROLE_FORBIDDEN: 'Tài khoản không có quyền thực hiện thao tác này.',
+  CALL_POC_DISABLED: 'Thử nghiệm cuộc gọi đang tắt.',
+  CALL_POC_ACCOUNT_FORBIDDEN: 'Tài khoản này chưa được cấp quyền thử nghiệm cuộc gọi.',
+  CALL_POC_NOT_CONFIGURED: 'Máy chủ thử nghiệm cuộc gọi chưa được cấu hình.',
+  CONSULTATION_DISABLED: 'Kết nối chuyên gia đang tạm tắt.',
+  EXPERT_UNAVAILABLE: 'Chuyên gia hiện không nhận lịch.',
+  CONSULTATION_SELF_BOOKING: 'Bạn không thể đặt lịch với chính mình.',
+  CONSULTATION_START_IN_PAST: 'Hãy chọn thời gian trong tương lai.',
+  CONSULTATION_CONFLICT: 'Khung giờ vừa có thay đổi hoặc trùng lịch. Hãy thử lại hoặc chọn giờ khác.',
+  CONSULTATION_EXPERT_REQUIRED: 'Thao tác này dành cho chuyên gia phụ trách lịch.',
+  CONSULTATION_INVALID_TRANSITION: 'Trạng thái lịch đã thay đổi. Hãy tải lại lịch.',
+  CONSULTATION_NOT_JOINABLE: 'Bạn chỉ có thể vào phòng trong thời gian lịch đã xác nhận.',
+  CONSULTATION_ROOM_UNAVAILABLE: 'Chưa thể mở phòng tư vấn. Hãy thử lại sau.',
+  CONSULTATION_SLOT_UNAVAILABLE: 'Khung giờ này không còn mở. Hãy chọn giờ khác.',
+  CONSULTATION_SLOT_OVERLAP: 'Khung giờ mới trùng với giờ bạn đã mở.',
+  CONSULTATION_SLOT_RESERVED: 'Khung giờ có lịch hẹn. Hãy xử lý lịch hẹn trước khi đóng giờ.',
   CANNOT_REMOVE_LAST_ADMIN: 'Không thể gỡ quyền hoặc vô hiệu hóa tài khoản quản trị cuối cùng hay tài khoản đang đăng nhập.',
   RAG_INDEX_UNAVAILABLE: 'Chỉ mục tài liệu chưa sẵn sàng.',
   ACCOUNT_INACTIVE: 'Tài khoản hiện không hoạt động.', ENCRYPTION_UNAVAILABLE: 'Backend chưa cấu hình khóa mã hóa dữ liệu.',
@@ -239,6 +254,34 @@ async function request<T>(path: string, init: RequestInit = {}, auth = true, tim
   return envelope.data as T;
 }
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
+
+export type CallMode = 'VOICE' | 'VIDEO';
+export interface CallCredentials { url: string; token: string; end_at?: string }
+export function requestCallPocToken(mode: CallMode) {
+  return request<CallCredentials>('/dev/call-poc/token', json('POST', { mode }));
+}
+
+export type ConsultationStatus = 'REQUESTED' | 'CONFIRMED' | 'CANCELLED' | 'REJECTED' | 'COMPLETED';
+export type ConsultationAction = 'accept' | 'reject' | 'cancel' | 'complete' | 'join';
+export interface ConsultationExpert { id: string; display_name: string; specialty: string; bio: string }
+export interface ConsultationSlot { id: string; start_at: string; end_at: string }
+export interface ConsultationAvailability {
+  can_manage: boolean;
+  available: Array<ConsultationSlot & { expert: ConsultationExpert }>;
+  own: Array<ConsultationSlot & { reserved: boolean }>;
+}
+export interface ConsultationBooking {
+  id: string;
+  expert: ConsultationExpert;
+  counterpart_name: string;
+  perspective: 'user' | 'expert';
+  status: ConsultationStatus;
+  mode: CallMode;
+  start_at: string;
+  end_at: string;
+  allowed_actions: ConsultationAction[];
+}
+
 async function allPages<T>(path: string): Promise<T[]> {
   const items: T[] = [];
   for (let page = 1; ; page++) {
@@ -289,6 +332,20 @@ export function estimateVietnameseSentiment(_text: string, _score = 0) { return 
 export function detectOfflineTextRisk(_text: string) { return { level: 'L0' as import('../types').RiskTier, score: 0, matchedPhrase: null, isToxic: false, available: false }; }
 
 export const apiClient = {
+  getConsultationExperts: () => allPages<ConsultationExpert>('/consultations/experts'),
+  getConsultationAvailability: (from: string, to: string) =>
+    request<ConsultationAvailability>(`/consultations/availability?${new URLSearchParams({ from, to })}`),
+  publishConsultationSlot: (start_at: string) =>
+    request<ConsultationSlot>('/consultations/availability', json('POST', { start_at })),
+  removeConsultationSlot: (id: string) =>
+    request<void>(`/consultations/availability/${id}`, { method: 'DELETE' }),
+  getConsultationBookings: () => allPages<ConsultationBooking>('/consultations/bookings'),
+  createConsultationBooking: (input: { expert_id: string; start_at: string; mode: CallMode }) =>
+    request<ConsultationBooking>('/consultations/bookings', json('POST', input)),
+  updateConsultationBooking: (id: string, action: Exclude<ConsultationAction, 'join'>) =>
+    request<ConsultationBooking>(`/consultations/bookings/${id}/status`, json('POST', { action })),
+  getConsultationToken: (id: string) =>
+    request<CallCredentials>(`/consultations/bookings/${id}/token`, json('POST', {})),
   async login(email: string, password: string): Promise<AuthSession> {
     const data = await request<{ access_token: string; expires_in: number; user: SessionUser }>('/auth/login', json('POST', { email, password }), false);
     const session = { access_token: data.access_token, expiresAt: Date.now() + data.expires_in * 1000, user: data.user };

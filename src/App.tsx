@@ -1,5 +1,5 @@
 import { useChat } from './hooks/useChat';
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
 import {
   MainTab,
   SubScreen,
@@ -53,6 +53,13 @@ import { RiskManagementDashboard } from './components/RiskManagementDashboard';
 import { AdminWorkspace } from './components/AdminWorkspace';
 import { SafetyGuidanceCard } from './components/SafetyGuidanceCard';
 import type { SafetyAssessment } from './types';
+
+const CallPocScreen = import.meta.env.VITE_CALL_POC_ENABLED === 'true'
+  ? lazy(() => import('./components/CallRoomScreen'))
+  : null;
+const ConsultationScreen = import.meta.env.VITE_CONSULTATION_ENABLED === 'true'
+  ? lazy(() => import('./components/ConsultationScreen'))
+  : null;
 
 export default function App() {
   return <ToastProvider><AuthenticatedApp /></ToastProvider>;
@@ -337,6 +344,7 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
     subScreen === 'journal_gallery' ||
     subScreen === 'journal_photo' ||
     subScreen === 'gallery_journal' ||
+    subScreen === 'call_poc' ||
     (activeTab === 'ai' && isAiChatActive);
 
   const isComposing =
@@ -344,11 +352,18 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
     subScreen === 'checkin' ||
     subScreen === 'sharing' ||
     subScreen === 'add_contact' ||
+    subScreen === 'call_poc' ||
+    subScreen === 'consultation' ||
     (activeTab === 'ai' && isAiChatActive);
 
   const signOutStaff = () => {
     void logoutAction.run('logout', async () => { await apiClient.logout().catch(() => undefined); onSignedOut(); });
   };
+  const openConsultation = ConsultationScreen ? () => {
+    setSubScreen('consultation');
+    setIsAiChatActive(false);
+    setShowQuickActions(false);
+  } : undefined;
   if (user.role === 'admin') return <AdminWorkspace user={user} onSignOut={signOutStaff} signingOut={logoutAction.busy} />;
   if (user.role !== 'user') return <>
     <RiskManagementDashboard user={user} onOpenLegacy={user.role === 'safety_moderator' ? undefined : () => setLegacyStaffQueue(true)} onSignOut={signOutStaff} signingOut={logoutAction.busy} />
@@ -380,13 +395,16 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
           else setSubScreen(sub);
           setShowQuickActions(false);
         }}
+        onOpenConsultation={openConsultation}
         onQuickAdd={() => setShowQuickActions(true)}
         onOpenCrisisDrawer={() => setCrisisDrawerOpen(true)}
         onOpenCounselorTriage={() => setCounselorDrawerOpen(true)}
       />
 
       {/* Responsive Container */}
-      <main className="w-full max-w-[420px] min-h-[100dvh] bg-[var(--color-background)] flex flex-col relative shadow-2xl border-x border-[var(--color-border)] overflow-x-clip md:max-w-none md:flex-1 md:min-w-0 md:shadow-none md:border-x-0">
+      <main className={`w-full max-w-[420px] min-h-[100dvh] bg-[var(--color-background)] flex flex-col relative shadow-2xl border-x border-[var(--color-border)] overflow-x-clip md:max-w-none md:flex-1 md:min-w-0 md:shadow-none md:border-x-0 ${
+        subScreen === 'consultation' ? 'pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0' : ''
+      }`}>
         <TopStatusBar />
         {subScreen === 'onboarding' ? (
           <OnboardingScreen onStart={() => setSubScreen(null)} />
@@ -535,10 +553,19 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
             onUpdateConsent={handleUpdateConsent}
             onOpenCounselorTriage={() => setCounselorDrawerOpen(true)}
             onOpenCrisisSafeMode={() => setCrisisDrawerOpen(true)}
+            onOpenCallPoc={CallPocScreen ? () => setSubScreen('call_poc') : undefined}
             user={user}
             onSignedOut={onSignedOut}
             onBack={() => setSubScreen(null)}
           />
+        ) : CallPocScreen && subScreen === 'call_poc' ? (
+          <Suspense fallback={<p role="status" className="p-6">Đang tải màn hình cuộc gọi…</p>}>
+            <CallPocScreen onExit={() => setSubScreen('settings')} />
+          </Suspense>
+        ) : ConsultationScreen && subScreen === 'consultation' ? (
+          <Suspense fallback={<p role="status" className="p-6">Đang tải lịch tư vấn…</p>}>
+            <ConsultationScreen onBack={() => setSubScreen(null)} />
+          </Suspense>
         ) : (
           /* Main 4 Tabs */
           <>
@@ -576,6 +603,7 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
                 onOpenCrisisDrawer={() => setCrisisDrawerOpen(true)}
                 onOpenSelfCare={() => setSubScreen('selfcare')}
                 onOpenContacts={() => setSubScreen('contacts')}
+                onOpenConsultation={openConsultation}
                 onNavigateTab={(tab) => {
                   setActiveTab(tab);
                   setSubScreen(null);
@@ -645,7 +673,8 @@ function MindCareApp({ user, onSignedOut }: { user: SessionUser; onSignedOut: ()
         {/* Global Bottom Navigation */}
         {!hideBottomNav && (
           <BottomNavigation
-            activeTab={activeTab}
+            activeTab={subScreen === 'consultation' ? 'consultation' : activeTab}
+            onOpenConsultation={openConsultation}
             onTabChange={(tab) => {
               setActiveTab(tab);
               setSubScreen(null);

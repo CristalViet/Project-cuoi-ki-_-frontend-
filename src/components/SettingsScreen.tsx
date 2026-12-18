@@ -10,9 +10,10 @@ interface SettingsScreenProps {
   onUpdateConsent?: (next: ConsentProfile) => Promise<void> | void;
   onJournalConsentChange?: (enabled: boolean) => void;
   onOpenCounselorTriage?: () => void; onOpenCrisisSafeMode?: () => void; onBack: () => void;
+  onOpenCallPoc?: () => void;
   user: SessionUser; onSignedOut: () => void;
 }
-export const SettingsScreen: React.FC<SettingsScreenProps> = ({ user, onSignedOut, consentProfile = DEFAULT_CONSENT_PROFILE, onUpdateConsent, onJournalConsentChange, onBack, onOpenCrisisSafeMode }) => {
+export const SettingsScreen: React.FC<SettingsScreenProps> = ({ user, onSignedOut, consentProfile = DEFAULT_CONSENT_PROFILE, onUpdateConsent, onJournalConsentChange, onBack, onOpenCrisisSafeMode, onOpenCallPoc }) => {
   const [profile, setProfile] = useState(user);
   const [name, setName] = useState(user.display_name);
   const [prefs, setPrefs] = useState<Preferences | null>(null);
@@ -47,6 +48,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ user, onSignedOu
   ] as const;
   return <div className="p-5 md:p-8 max-w-4xl w-full mx-auto space-y-5 pb-24 text-[#285C3D]">
     <header className="flex gap-4 items-center"><button onClick={onBack}>← Quay lại</button><h1 className="text-xl font-bold">Cài đặt & Quyền riêng tư</h1></header>
+    {onOpenCallPoc && (
+      <button type="button" className="rounded-xl bg-surface-mint px-4 py-2 font-medium" onClick={onOpenCallPoc}>
+        Thử nghiệm cuộc gọi
+      </button>
+    )}
     {error && <p role="alert" className="bg-red-50 text-red-800 p-3 rounded-xl">{error}</p>}
     {message && <p role="status" className="bg-[#E7F1DF] p-3 rounded-xl">{message}</p>}
     <form className={card} onSubmit={event => { event.preventDefault(); void run('profile', async () => { setProfile(await apiClient.updateProfile({ display_name: name })); }, 'Đã lưu tên hiển thị.'); }}>

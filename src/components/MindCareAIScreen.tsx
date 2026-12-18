@@ -567,61 +567,6 @@ export const MindCareAIScreen: React.FC<MindCareAIScreenProps> = ({
           setViewMode('active');
         }}
       />
-
-      <div className="mt-3 pt-3 border-t border-[var(--color-border)]/70 space-y-2">
-        <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-chart-background)] p-3 space-y-1.5">
-          <div className="flex items-center justify-between text-[11.5px]">
-            <span className="font-bold text-[var(--color-primary)] flex items-center gap-1.5">
-              <span className="material-symbols-outlined text-[15px]">psychology</span>
-              Ngữ cảnh check-in
-            </span>
-            <button
-              onClick={onOpenSettings}
-              type="button"
-              className="text-[11px] font-bold text-[var(--color-primary)] hover:underline cursor-pointer"
-            >
-              Tùy chỉnh
-            </button>
-          </div>
-          <p className="text-[11.5px] text-[var(--color-text-secondary)] tabular-nums">
-            {allowCheckinPersonalize
-              ? `Tâm trạng ${checkIn.mood}/10 · Stress ${checkIn.stress}/10`
-              : 'Đã tắt chia sẻ dữ liệu check-in'}
-          </p>
-        </div>
-
-        <button
-          onClick={() => {
-            userReturnedToLandingRef.current = false;
-            setViewMode('active');
-            setManualScreeningOpen(true);
-          }}
-          type="button"
-          className="w-full min-h-[40px] rounded-2xl border border-[var(--color-border)] bg-white px-3 py-2 text-left text-[12px] font-semibold text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)]/50 flex items-center justify-between transition cursor-pointer"
-        >
-          <span className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-[17px] text-[var(--color-primary)]">
-              psychology_alt
-            </span>
-            Rà soát cảm xúc 30 giây
-          </span>
-          <span className="material-symbols-outlined text-[16px]">chevron_right</span>
-        </button>
-
-        <button
-          onClick={() => setShowQuickTools(true)}
-          type="button"
-          className="w-full min-h-[40px] rounded-2xl border border-[var(--color-border)] bg-white px-3 py-2 text-left text-[12px] font-semibold text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:bg-[var(--color-surface-mint)]/50 flex items-center justify-between transition cursor-pointer"
-        >
-          <span className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-[17px] text-[#E78A45]">
-              self_improvement
-            </span>
-            Công cụ thư giãn
-          </span>
-          <span className="material-symbols-outlined text-[16px]">chevron_right</span>
-        </button>
-      </div>
     </aside>
   );
 

@@ -36,6 +36,7 @@ interface HomeScreenProps {
   onOpenCrisisDrawer?: () => void;
   onOpenSelfCare?: () => void;
   onOpenContacts?: () => void;
+  onOpenConsultation?: () => void;
 }
 
 const ACCENTS: Record<WellnessExercise['accent'], string> = {
@@ -89,6 +90,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenCrisisDrawer,
   onOpenSelfCare,
   onOpenContacts,
+  onOpenConsultation,
 }) => {
   const [showAllExercises, setShowAllExercises] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -604,6 +606,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   </button>
                 </div>
               </section>
+            )}
+
+            {onOpenConsultation && (
+              <button type="button" onClick={onOpenConsultation}
+                className="flex w-full items-center gap-3 rounded-2xl border border-border-subtle bg-surface-card p-4 text-left hover:bg-surface-mint">
+                <span aria-hidden className="material-symbols-outlined text-primary">video_call</span>
+                <span className="flex-1 font-semibold text-primary">Kết nối chuyên gia</span>
+                <span aria-hidden className="material-symbols-outlined text-primary">chevron_right</span>
+              </button>
             )}
 
             {/* JOURNAL STREAK CARD */}
