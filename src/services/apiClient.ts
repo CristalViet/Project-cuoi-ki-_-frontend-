@@ -352,7 +352,7 @@ export const apiClient = {
     clearSession(); sessionStorage.setItem(SESSION_KEY, JSON.stringify(session)); return session;
   },
   async register(email: string, password: string, displayName: string) {
-    await request('/auth/register', json('POST', { email, password, display_name: displayName, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }), false);
+    await request('/auth/register', json('POST', { email, password, display_name: displayName, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' }), false);
     return this.login(email, password);
   },
   async logout() { try { await request('/auth/logout', json('POST', {})); } finally { clearSession(); } },

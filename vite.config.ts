@@ -144,8 +144,10 @@ export default defineConfig(({ mode }) => {
     build: {
       rolldownOptions: {
         input: {
-          landing: path.resolve(import.meta.dirname, 'index.html'),
-          app: path.resolve(import.meta.dirname, 'app/index.html'),
+          // Use relative paths so Vite does not treat `/app/index.html` as root-relative
+          // `<root>/app/index.html` when built inside a container with WORKDIR=/app.
+          landing: './index.html',
+          app: './app/index.html',
         },
       },
     },
