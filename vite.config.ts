@@ -37,10 +37,27 @@ function mindCarePages(): Plugin {
   };
 }
 
+function mindCareHtmlProxyGuard(): Plugin {
+  return {
+    name: 'mindcare-html-proxy-guard',
+    enforce: 'pre',
+    apply: 'build',
+    resolveId(id) {
+      // Prevent Vite's built-in resolver from rewriting `/app/index.html?html-proxy...`
+      // into `/app/app/index.html?html-proxy...` when the build container's WORKDIR is `/app`.
+      if (/[?&]html-proxy\b/.test(id)) {
+        return id;
+      }
+      return null;
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
     plugins: [
+      mindCareHtmlProxyGuard(),
       react(),
       tailwindcss(),
       VitePWA({
